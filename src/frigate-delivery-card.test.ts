@@ -342,6 +342,32 @@ describe("Shared event navigation", () => {
     expect(video.hasAttribute("src")).toBe(false);
   });
 
+  it.each(["reel", "timeline"])("leaves all native video controls unobstructed in %s", async (view) => {
+    const { root, click, snapshot } = await mount({ view, grid_options: { rows: 4 } });
+    click("#play");
+    const strip = root.querySelector(view === "reel" ? ".thumbs" : ".tl")!;
+    const back = root.querySelector<HTMLElement & { label: string }>("ha-icon-button#play")!;
+    expect(back.parentElement).toBe(strip.parentElement);
+    expect(back.label).toBe("Zurück zum Bild");
+    expect(root.querySelector(".stage")!.children).toHaveLength(1);
+    expect(root.querySelector(".stage > video[controls]")).not.toBeNull();
+    click("ha-icon-button#play");
+    expect(snapshot(".stage")).toContain("/latest/");
+    expect(root.querySelector("ha-icon-button#play")).toBeNull();
+  });
+
+  it("plays from the enlarged snapshot without first starting a clip on the card", async () => {
+    const { root, click } = await mount();
+    click(".stage img");
+    click(".lb .next");
+    expect(root.querySelector("dialog[open] .lbplay")?.getAttribute("aria-label")).toBe("Clip abspielen");
+    click(".lbplay");
+    expect(root.querySelector<HTMLVideoElement>("dialog video")?.src).toContain("/middle/clip.mp4");
+    expect(root.querySelector(".stage video")).toBeNull();
+    click(".lbclose");
+    expect(root.querySelector("video")).toBeNull();
+  });
+
   it("falls back to MP4 only once and keeps the selected poster and controls", async () => {
     vi.spyOn(HTMLVideoElement.prototype, "canPlayType").mockReturnValue("maybe");
     const { root, hass, click } = await mount();

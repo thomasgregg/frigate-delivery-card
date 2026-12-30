@@ -21,7 +21,7 @@ import {
   resolveLocale,
 } from "./localize";
 
-const FDC_VERSION = "1.30.0-beta.2";
+const FDC_VERSION = "1.30.0-beta.3";
 
 /** Brand colors for well-known delivery sub_labels (bg / fg). */
 const FDC_COLORS = {
@@ -788,17 +788,19 @@ class FrigateDeliveryCard extends HTMLElement {
       if (inline) {
         this._playing = true;
         video.id = "clipvid";
-        const back = this._mediaButton("backToImage", "close");
+        // WebKit puts volume and fullscreen controls in the video's top corners.
+        const back = document.createElement("ha-icon-button");
+        back.label = this._t("backToImage");
+        back.innerHTML = '<ha-icon icon="mdi:close" aria-hidden="true"></ha-icon>';
         back.id = "play";
         back.onclick = (e) => {
           e.stopPropagation();
           this._stopClip();
           this._render();
         };
-        play.replaceWith(back);
-      } else {
-        play.remove();
+        this.shadowRoot.querySelector(".events").appendChild(back);
       }
+      play.remove();
       container.querySelectorAll(".nav, .cap, .fs").forEach((el) => el.remove());
       image.replaceWith(video);
       this._loadClip(video, ev.id);
@@ -907,6 +909,9 @@ class FrigateDeliveryCard extends HTMLElement {
       .chip.all.on{background:var(--primary-color);color:var(--text-primary-color,#fff);border-color:var(--primary-color)}
       .badge{min-width:0;max-width:48%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-transform:uppercase;letter-spacing:.8px;font-weight:700;font-size:clamp(11px,2.7cqi,12px);
         border-radius:12px;padding:2px clamp(7px,2.2cqi,10px);border:1px solid transparent;flex:none}
+      .events{display:flex;align-items:center;flex:none}
+      .events>div{flex:1}
+      .events ha-icon-button{--ha-icon-button-size:var(--ha-space-10,40px);flex:none}
       .tl{display:flex;gap:clamp(4px,1.2cqi,6px);padding:clamp(7px,2cqi,10px) clamp(8px,2.4cqi,12px) 0;overflow-x:auto;min-width:0;
         scrollbar-width:none;-ms-overflow-style:none}
       .tl::-webkit-scrollbar{display:none}
@@ -939,14 +944,23 @@ class FrigateDeliveryCard extends HTMLElement {
       ha-card.fixed-height #body{display:flex;flex-direction:column;width:100%;height:100%;min-width:0;min-height:0;overflow:hidden}
       ha-card.fixed-height .chips{flex:none;flex-wrap:nowrap;overflow-x:auto;overflow-y:hidden;scrollbar-width:thin;overscroll-behavior-inline:contain}
       ha-card.fixed-height .chip{flex:0 0 auto;max-width:calc(100% - 16px)}
-      ha-card.fixed-height .tl,ha-card.fixed-height .thumbs{flex:none;overflow-x:auto;overflow-y:hidden;overscroll-behavior-inline:contain}
+      ha-card.fixed-height .tl,ha-card.fixed-height .thumbs{overflow-x:auto;overflow-y:hidden;overscroll-behavior-inline:contain}
       ha-card.fixed-height .stage{flex:1 1 auto;min-height:96px;aspect-ratio:auto}
       ha-card.fixed-height .empty{display:flex;flex:1 1 auto;min-height:0;align-items:center;justify-content:center;overflow:auto}
       dialog{width:100%;height:100%;max-width:none;max-height:none;padding:0;border:0}
-      .lb{position:relative;height:100%;background:#000;display:flex;align-items:center;justify-content:center;cursor:zoom-out}
+      .lb{position:relative;height:100%;background:#000;display:flex;align-items:center;justify-content:center;cursor:zoom-out;
+        --top:max(var(--safe-area-inset-top,0px),env(safe-area-inset-top,0px));
+        --side:max(var(--safe-area-inset-left,0px),var(--safe-area-inset-right,0px),env(safe-area-inset-left,0px),env(safe-area-inset-right,0px))}
       .lb img{width:100%;height:100%;object-fit:contain}
-      .lb .playbtn{position:absolute;top:16px;inset-inline-end:16px}
-      .lb .playbtn.lbplay{inset-inline-end:64px}
+      .lb .lbplay{inset:0;margin:auto;width:48px;height:48px}
+      .lb .lbclose{top:calc(var(--top) + 8px);inset-inline-end:calc(var(--side) + 8px)}
+      .lb .prev{inset-inline-start:calc(var(--side) + 8px)}
+      .lb .next{inset-inline-end:calc(var(--side) + 8px)}
+      @media (pointer:coarse){
+        .lb:has(video){padding:var(--top) var(--side) max(var(--safe-area-inset-bottom,0px),env(safe-area-inset-bottom,0px))}
+        @media (orientation:portrait){.lb:has(video){padding-top:calc(var(--top) + 56px)}}
+        @media (orientation:landscape){.lb:has(video){padding-inline-end:calc(var(--side) + 56px)}}
+      }
     </style><ha-card><div id="body"></div></ha-card>`;
     r.host.addEventListener("mouseenter", () => (this._hover = true));
     r.host.addEventListener("mouseleave", () => (this._hover = false));
@@ -1021,7 +1035,8 @@ class FrigateDeliveryCard extends HTMLElement {
               )
               .join("")}</div>`
           : "";
-      b.innerHTML = chips + tl + stage + thumbs;
+      const strip = `<div class="events">${tl || thumbs}</div>`;
+      b.innerHTML = chips + (tl ? strip + stage : stage + strip);
       const frame = b.querySelector("#stage");
       this._addNavigation(frame, list.length);
       this._addPlayback(frame, ev);
