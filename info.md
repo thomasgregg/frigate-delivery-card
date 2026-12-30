@@ -1,6 +1,6 @@
 # Frigate Delivery Card
 
-See which delivery companies visited your home, when they arrived, and what happened. Frigate Delivery Card turns Frigate events into a browsable Home Assistant history with snapshots, recordings in Home Assistant’s media viewer, company filters, a reel, and a timeline view.
+See which delivery companies visited your home, when they arrived, and what happened. Frigate Delivery Card turns Frigate events into a browsable Home Assistant history with snapshots, recordings that play in the card or in an enlarged viewer, company filters, a reel, and a timeline view.
 
 The card and graphical editor support English and German and automatically follow each user's Home Assistant profile language.
 
