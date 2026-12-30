@@ -1,20 +1,21 @@
 # Frigate Delivery Card
 
-See which delivery companies visited your home, when they arrived, and what happened. Frigate Delivery Card turns Frigate events into a browsable Home Assistant history with snapshots, recordings that play in the card or in an enlarged viewer, company filters, a reel, and a timeline view.
+Find a courier visit, check the snapshot and play the recording on your Home Assistant dashboard. **Reel** lets you filter by courier and browse thumbnails. **Timeline** lets you jump straight to a time.
 
-The card and graphical editor support English and German and automatically follow each user's Home Assistant profile language.
+![Reel and Timeline showing the same visit](docs/views.webp)
 
-![Screenshot of the Frigate Delivery Card](https://raw.githubusercontent.com/thomasgregg/frigate-delivery-card/main/docs/screenshot.png)
+## Getting started
 
-## Sections dashboard sizing
+1. Set up [Frigate and its Home Assistant integration](https://docs.frigate.video/integrations/home-assistant/). Enable snapshots on the camera.
+2. Add **Frigate Delivery Card** to your dashboard and enter your Frigate camera name.
+3. Choose the courier sub-labels your model recognizes, or clear the list to browse all events.
 
-Automatic height is the default. It preserves the natural 16:9 snapshot area and lets company filters wrap.
+For video, enable recording in Frigate and **Enable the media browser** in the Frigate integration options. Check playback under **Media → Frigate → Clips**. Select **Play** to watch in the card, or tap a snapshot to open a larger view.
 
-| View | Default size | Minimum size |
-|---|---:|---:|
-| Reel | 12 columns × automatic height | 6 columns × 4 rows |
-| Timeline | 12 columns × automatic height | 6 columns × 3 rows |
+## Layout
 
-With a fixed row height, the card uses a compact layout: the media area takes the remaining height, filters and thumbnails scroll horizontally, and the overlay adapts to the available space. These minimums prevent clipped or unreadable size combinations. Width and height are independent in Home Assistant, so a wide card still needs the minimum row count.
+Use **Fit height to content** to keep a 16:9 snapshot and allow filters to wrap. Both views default to 12 columns in Sections. Reel needs at least 6 columns × 4 rows and Timeline needs 6 columns × 3 rows. At a fixed height the filters and previews scroll horizontally.
 
-For installation, configuration examples, Frigate settings, and troubleshooting, see the [complete README](https://github.com/thomasgregg/frigate-delivery-card#readme).
+The card and visual editor support English and German and follow your Home Assistant profile’s date and time preferences.
+
+[Read the setup guide and configuration examples](README.md)
