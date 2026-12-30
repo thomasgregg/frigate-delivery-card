@@ -395,6 +395,18 @@ describe("Shared event navigation", () => {
     expect(inset()).toBe("8px");
   });
 
+  it("keeps thumbnails horizontally scrollable with HA's thin themed scrollbar", async () => {
+    const { root } = await mount();
+    const strip = root.querySelector(".thumbs")!;
+    for (const color of ["#c2c2c2", "#6e6e6e"]) {
+      card.style.setProperty("--scrollbar-thumb-color", color);
+      const style = getComputedStyle(strip);
+      expect(style.overflowX).toBe("auto");
+      expect(style.getPropertyValue("scrollbar-width")).toBe("thin");
+      expect(style.getPropertyValue("scrollbar-color")).toBe(`${color} transparent`);
+    }
+  });
+
   it.each(["reel", "timeline"])("fades scrolling rows in %s while leaving wrapped filters clear", async (view) => {
     const { root } = await mount({ view });
     const rules = Array.from(root.querySelector("style")!.sheet!.cssRules)

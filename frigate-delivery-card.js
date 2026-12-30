@@ -142,7 +142,7 @@ function localize(key, language, replacements = {}) {
     template
   );
 }
-const FDC_VERSION = "1.30.0-beta.15";
+const FDC_VERSION = "1.30.0-beta.16";
 const FDC_COLORS = {
   dhl: { bg: "#FFCC00", fg: "#D40511" },
   dpd: { bg: "#DC0032", fg: "#FFFFFF" },
@@ -1037,7 +1037,7 @@ class FrigateDeliveryCard extends HTMLElement {
       @container (width < 220px){
         .stage ha-icon-button{--edge:var(--ha-space-1,4px);--ha-icon-button-size:var(--ha-space-8,32px);--ha-icon-button-padding-inline:0}
       }
-      .thumbs{gap:clamp(5px,1.6cqi,8px)}
+      .thumbs{gap:clamp(5px,1.6cqi,8px);scrollbar-width:thin;scrollbar-color:var(--scrollbar-thumb-color) transparent}
       .thumbs button{background:none;border:none;padding:0;cursor:pointer;flex:none}
       .thumbs img{display:block;width:clamp(72px,22cqi,96px);height:clamp(40px,12.4cqi,54px);object-fit:cover;border-radius:var(--ha-border-radius-md,8px);opacity:.65;
         border:2px solid transparent}
