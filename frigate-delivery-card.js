@@ -142,7 +142,7 @@ function localize(key, language, replacements = {}) {
     template
   );
 }
-const FDC_VERSION = "1.30.0-beta.12";
+const FDC_VERSION = "1.30.0-beta.13";
 const FDC_COLORS = {
   dhl: { bg: "#FFCC00", fg: "#D40511" },
   dpd: { bg: "#DC0032", fg: "#FFFFFF" },
@@ -1016,9 +1016,10 @@ class FrigateDeliveryCard extends HTMLElement {
       .stage,.lb{container-type:size;--edge:var(--ha-space-2,8px)}
       :is(.stage,.lb) ha-icon-button{position:absolute;z-index:2;top:var(--edge);
         --ha-icon-button-background:rgba(0,0,0,.5);--ha-icon-button-border-radius:50%;color:white}
-      .fs{inset-inline-end:var(--edge)}
+      .stage :is(.fs,.play){--step:calc(var(--ha-icon-button-size,48px) + var(--ha-space-1,4px));inset-inline-end:var(--edge)}
+      .stage .fs:has(+ .play){margin-inline-end:var(--step)}
       /* Leave the native iOS fullscreen and volume controls in the corners unobstructed. */
-      .stage :is(.play,.back){inset-inline:0;margin-inline:auto;width:max-content}
+      .stage .back{inset-inline:0;margin-inline:auto;width:max-content}
       :is(.stage,.lb) .nav{top:50%;transform:translateY(-50%)}
       .prev{inset-inline-start:var(--edge)}
       .next{inset-inline-end:var(--edge)}
@@ -1027,12 +1028,12 @@ class FrigateDeliveryCard extends HTMLElement {
         :is(.stage,.lb):not(:hover,:focus-within) ha-icon-button{opacity:0}
       }
       @container (height < 168px){
-        .stage .fs{inset-inline-end:50%;margin-inline-end:var(--ha-space-1,4px)}
-        .stage:has(.fs) .play{inset-inline-start:50%;margin-inline:0}
+        /* Leave a button's width for Next when it shares the top row. */
+        .stage:has(.next) :is(.fs,.play){inset-inline-end:calc(var(--edge) + var(--step))}
         .stage .back{--ha-icon-button-size:var(--ha-space-8,32px);--ha-icon-button-padding-inline:0;top:var(--ha-space-1,4px)}
       }
       /* At half-card widths the four native buttons share a single row. */
-      @container (width < 212px){
+      @container (width < 220px){
         .stage ha-icon-button{--edge:var(--ha-space-1,4px);--ha-icon-button-size:var(--ha-space-8,32px);--ha-icon-button-padding-inline:0}
       }
       .thumbs{display:flex;min-width:0;gap:clamp(5px,1.6cqi,8px);overflow-x:auto;padding:0 clamp(8px,2.4cqi,12px) clamp(8px,2.4cqi,12px)}

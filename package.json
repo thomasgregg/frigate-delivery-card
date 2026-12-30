@@ -1,6 +1,6 @@
 {
   "name": "frigate-delivery-card",
-  "version": "1.30.0-beta.12",
+  "version": "1.30.0-beta.13",
   "description": "A Home Assistant card for browsing Frigate delivery events.",
   "type": "module",
   "scripts": {

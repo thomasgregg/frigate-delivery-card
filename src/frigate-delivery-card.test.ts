@@ -356,6 +356,24 @@ describe("Shared event navigation", () => {
     expect(root.querySelector(".stage + .thumbs")).not.toBeNull();
   });
 
+  it.each([true, false])("groups snapshot actions at the trailing edge with clips=%s", async clips => {
+    const { root, click } = await mount({ clips });
+    const expand = root.querySelector<HTMLElement>(".stage #fs")!;
+    expect(Boolean(root.querySelector(".stage #fs + #play"))).toBe(clips);
+    const rules = Array.from(root.querySelector("style")!.sheet!.cssRules)
+      .filter((rule): rule is CSSStyleRule => "selectorText" in rule);
+    const edge = rules.find(rule => rule.style.getPropertyValue("inset-inline-end") === "var(--edge)" && expand.matches(rule.selectorText));
+    expect(edge).toBeDefined();
+    if (clips) {
+      expect(root.querySelector("#play")!.matches(edge!.selectorText)).toBe(true);
+      click("#play");
+      expect(root.querySelector(".stage .back")!.matches(edge!.selectorText)).toBe(false);
+      click(".stage .back");
+    }
+    click("#fs");
+    expect(Boolean(root.querySelector('ha-adaptive-dialog > .play[slot="headerActionItems"]'))).toBe(clips);
+  });
+
   it("keeps the selection and player intact when the available video space changes", async () => {
     const { root, click } = await mount();
     let resize!: (entries: { contentRect: { width: number; height: number } }[]) => void;
