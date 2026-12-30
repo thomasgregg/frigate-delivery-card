@@ -144,7 +144,7 @@ function localize(key, language, replacements = {}) {
     template
   );
 }
-const FDC_VERSION = "1.30.0-beta.3";
+const FDC_VERSION = "1.30.0-beta.4";
 const FDC_COLORS = {
   dhl: { bg: "#FFCC00", fg: "#D40511" },
   dpd: { bg: "#DC0032", fg: "#FFFFFF" },
@@ -988,9 +988,11 @@ class FrigateDeliveryCard extends HTMLElement {
       ha-card.fixed-height .empty{display:flex;flex:1 1 auto;min-height:0;align-items:center;justify-content:center;overflow:auto}
       dialog{width:100%;height:100%;max-width:none;max-height:none;background:#000;border:0;
         padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+      ha-adaptive-dialog{--dialog-content-padding:0;--ha-bottom-sheet-height:100dvh;--ha-bottom-sheet-max-height:var(--ha-bottom-sheet-height)}
+      ha-adaptive-dialog .lb{flex:1}
       .lb{position:relative;height:100%;min-height:0;background:#000;display:flex;flex-direction:column;align-items:center;justify-content:center;cursor:zoom-out}
       .lb img{width:100%;height:100%;object-fit:contain}
-      .lb img,.lb video{min-height:0}
+      .lb img,.lb video{flex:1;min-height:0}
       .lb .lbplay{inset:auto}
       .lb:not(:fullscreen) .lbclose{position:static;order:-1;align-self:flex-end;flex:none}
     </style><ha-card><div id="body"></div></ha-card>`;
@@ -1075,24 +1077,35 @@ class FrigateDeliveryCard extends HTMLElement {
     dialog.remove();
     if (this.isConnected) this._startShow();
   }
+  _viewerDialog() {
+    if (customElements.get("ha-adaptive-dialog")) {
+      const dialog = document.createElement("ha-adaptive-dialog");
+      this.shadowRoot.appendChild(dialog);
+      if (dialog.mode === "bottom-sheet" || !document.fullscreenEnabled && !document.webkitFullscreenEnabled) {
+        dialog.flexContent = true;
+        dialog.width = "large";
+        return dialog;
+      }
+      dialog.remove();
+    }
+    return this.shadowRoot.appendChild(document.createElement("dialog"));
+  }
   async _lightbox(ev, count) {
     if (this.shadowRoot.querySelector(".lb")) return;
     this._stopShow();
-    const useHa = !document.fullscreenEnabled && !document.webkitFullscreenEnabled && customElements.get("ha-dialog");
-    const dialog = document.createElement(useHa ? "ha-dialog" : "dialog");
+    const dialog = this._viewerDialog();
+    const useHa = dialog.localName === "ha-adaptive-dialog";
     const d = document.createElement("div");
     d.className = "lb";
     d.onclick = (e) => {
       e.stopPropagation();
-      this._closeLightbox(d);
+      if (useHa) dialog.open = false;
+      else this._closeLightbox(d);
     };
     dialog.appendChild(d);
     this._renderLightbox(d, ev, count);
-    this.shadowRoot.appendChild(dialog);
     if (useHa) {
-      dialog.flexContent = true;
       dialog.addEventListener("closed", () => this._closeLightbox(d), { once: true });
-      dialog.dispatchEvent(new CustomEvent("dialog-set-fullscreen", { detail: true }));
       dialog.open = true;
       return;
     }
@@ -1119,7 +1132,7 @@ class FrigateDeliveryCard extends HTMLElement {
     d.innerHTML = this._snapshot(ev);
     this._addNavigation(d, count);
     this._addPlayback(d, ev);
-    if (d.parentElement.localName === "ha-dialog") {
+    if (d.parentElement.localName === "ha-adaptive-dialog") {
       d.parentElement.headerTitle = this._companyLabel(ev.co) + " · " + this._when(ev.t);
     } else {
       d.appendChild(this._mediaButton("close", "close", "playbtn lbclose"));

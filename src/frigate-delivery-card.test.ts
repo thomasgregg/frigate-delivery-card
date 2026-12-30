@@ -195,6 +195,7 @@ describe("Shared event navigation", () => {
 
   afterEach(() => {
     card.remove();
+    Reflect.deleteProperty(document, "fullscreenEnabled");
     vi.useRealTimers();
     vi.restoreAllMocks();
   });
@@ -356,18 +357,34 @@ describe("Shared event navigation", () => {
     expect(root.querySelector(".events ha-icon-button")).toBeNull();
   });
 
-  it("uses HA's own fullscreen dialog and close action when element fullscreen is unavailable", async () => {
-    const { root, click, snapshot } = await mount();
+  function mockAdaptiveDialog(mode: "bottom-sheet" | "dialog", fullscreenEnabled = true) {
     const get = customElements.get.bind(customElements);
+    const create = document.createElement.bind(document);
+    const request = vi.fn(async () => {});
     vi.spyOn(customElements, "get").mockImplementation((name) =>
-      name === "ha-dialog" ? class extends HTMLElement {} : get(name)
+      name === "ha-adaptive-dialog" ? class extends HTMLElement {} : get(name)
     );
-    const fullscreen = vi.fn();
-    root.addEventListener("dialog-set-fullscreen", fullscreen, true);
+    vi.spyOn(document, "createElement").mockImplementation((tag) => {
+      const element = create(tag);
+      if (tag === "ha-adaptive-dialog") Object.assign(element, { mode });
+      if (tag === "div") element.requestFullscreen = request;
+      return element;
+    });
+    Object.defineProperty(document, "fullscreenEnabled", { configurable: true, value: fullscreenEnabled });
+    return request;
+  }
+
+  it.each(["bottom-sheet", "dialog"] as const)("uses HA's %s and lets HA dismiss the viewer", async (mode) => {
+    const { root, click, snapshot } = await mount();
+    const request = mockAdaptiveDialog(mode, mode === "bottom-sheet");
     click("#fs");
-    const dialog = root.querySelector("ha-dialog") as HTMLElement & { open: boolean; headerTitle: string };
+    const dialog = root.querySelector("ha-adaptive-dialog") as HTMLElement & {
+      open: boolean; headerTitle: string; flexContent: boolean;
+    };
     expect(dialog.open).toBe(true);
-    expect(fullscreen.mock.calls[0][0].detail).toBe(true);
+    expect(dialog.flexContent).toBe(true);
+    expect(request).not.toHaveBeenCalled();
+    expect(root.querySelector("dialog")).toBeNull();
     expect(dialog.querySelector(".lbclose")).toBeNull();
     const title = dialog.headerTitle;
     click(".lb .next");
@@ -378,6 +395,35 @@ describe("Shared event navigation", () => {
     dialog.dispatchEvent(new Event("closed"));
     expect(video.hasAttribute("src")).toBe(false);
     expect(root.querySelector(".lb")).toBeNull();
+    expect(snapshot(".stage")).toContain("/middle/");
+  });
+
+  it("keeps the desktop fullscreen gesture when HA selects dialog mode", async () => {
+    const { root, click } = await mount();
+    const request = mockAdaptiveDialog("dialog");
+    click("#fs");
+    expect(request).toHaveBeenCalledOnce();
+    expect(root.querySelector("ha-adaptive-dialog")).toBeNull();
+    expect(root.querySelector("dialog[open] .lbplay")).not.toBeNull();
+    click(".lbclose");
+  });
+
+  it("lets a sheet close during signing without starting the late clip or leaving the slideshow paused", async () => {
+    vi.useFakeTimers();
+    const { root, click, snapshot, hass } = await mount({ slideshow: 2 });
+    mockAdaptiveDialog("bottom-sheet");
+    vi.spyOn(HTMLVideoElement.prototype, "canPlayType").mockReturnValue("maybe");
+    let finish!: (value: { path: string }) => void;
+    const pending = new Promise<{ path: string }>((resolve) => { finish = resolve; });
+    hass.callWS.mockReturnValueOnce(pending);
+    click(".stage img");
+    click(".lbplay");
+    const dialog = root.querySelector("ha-adaptive-dialog")!;
+    const video = dialog.querySelector("video")!;
+    dialog.dispatchEvent(new Event("closed"));
+    finish({ path: "/late.m3u8" });
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(video.hasAttribute("src")).toBe(false);
     expect(snapshot(".stage")).toContain("/middle/");
   });
 
