@@ -142,7 +142,7 @@ function localize(key, language, replacements = {}) {
     template
   );
 }
-const FDC_VERSION = "1.30.0-beta.16";
+const FDC_VERSION = "1.30.0-beta.17";
 const FDC_COLORS = {
   dhl: { bg: "#FFCC00", fg: "#D40511" },
   dpd: { bg: "#DC0032", fg: "#FFFFFF" },
@@ -537,6 +537,7 @@ class FrigateDeliveryCard extends HTMLElement {
       this._filter = null;
       this._hover = false;
       this._closeViewer();
+      if (this._booted) this._fetch();
     }
     if (this.shadowRoot) {
       const card = this.shadowRoot.querySelector("ha-card");
@@ -598,6 +599,7 @@ class FrigateDeliveryCard extends HTMLElement {
     }
   }
   disconnectedCallback() {
+    this._pendingFetch = null;
     if (this._poll) clearInterval(this._poll);
     if (this._mid) clearTimeout(this._mid);
     this._stopShow();
@@ -768,14 +770,17 @@ class FrigateDeliveryCard extends HTMLElement {
     if (Array.isArray(c.labels) && c.labels.length) msg.labels = c.labels;
     if (Array.isArray(c.sub_labels) && c.sub_labels.length) msg.sub_labels = c.sub_labels;
     if (Array.isArray(c.zones) && c.zones.length) msg.zones = c.zones;
+    this._pendingFetch = msg;
     try {
       let res = await this._hass.callWS(msg);
+      if (this._pendingFetch !== msg) return;
       if (typeof res === "string") res = JSON.parse(res);
-      let raw = Array.isArray(res) ? res : [];
+      const raw = Array.isArray(res) ? [...res] : [];
       if (c.unrecognized && Array.isArray(c.sub_labels) && c.sub_labels.length) {
         const msg2 = { ...msg, labels: ["car"] };
         delete msg2.sub_labels;
         let res2 = await this._hass.callWS(msg2);
+        if (this._pendingFetch !== msg) return;
         if (typeof res2 === "string") res2 = JSON.parse(res2);
         const seen = new Set(raw.map((e) => e.id));
         const minDur = Number(c.unrecognized_min_duration) > 0 ? Number(c.unrecognized_min_duration) : 30;
@@ -790,6 +795,7 @@ class FrigateDeliveryCard extends HTMLElement {
         const msg3 = { ...msg, labels: ["person"] };
         delete msg3.sub_labels;
         let res3 = await this._hass.callWS(msg3);
+        if (this._pendingFetch !== msg) return;
         if (typeof res3 === "string") res3 = JSON.parse(res3);
         const seenP = new Set(raw.map((e) => e.id));
         for (const e of Array.isArray(res3) ? res3 : []) {
@@ -811,12 +817,15 @@ class FrigateDeliveryCard extends HTMLElement {
       }).filter((e) => e.id && e.co).sort((a, b) => c.sort === "oldest" ? a.t - b.t : b.t - a.t);
       const cur = this._list()[this._idx];
       this._events = evs;
+      if (this._filter && !evs.some((e) => e.co === this._filter)) this._filter = null;
       const keep = cur ? this._list().findIndex((e) => e.id === cur.id) : -1;
       this._idx = keep >= 0 ? keep : 0;
       this._err = null;
     } catch (e) {
+      if (this._pendingFetch !== msg) return;
       this._err = e && e.message || this._t("queryFailed");
     }
+    this._pendingFetch = null;
     this._loaded = true;
     this._render();
   }
@@ -980,7 +989,7 @@ class FrigateDeliveryCard extends HTMLElement {
   }
   _snapshot(ev, thumbnail = false, selected = false) {
     const alt = this._t(thumbnail ? "eventThumbnail" : "eventSnapshot", { company: this._companyLabel(ev) });
-    return `<img class="${selected ? "on" : ""}" data-fallback="${escapeHtml(this._thumb(ev.id))}" alt="${escapeHtml(alt)}" src="${escapeHtml(this._img(ev.id))}">`;
+    return `<img${thumbnail ? ' loading="lazy"' : ""} class="${selected ? "on" : ""}" data-fallback="${escapeHtml(this._thumb(ev.id))}" alt="${escapeHtml(alt)}" src="${escapeHtml(this._img(ev.id))}">`;
   }
   _build() {
     const r = this.attachShadow({ mode: "open" });
@@ -1078,6 +1087,17 @@ class FrigateDeliveryCard extends HTMLElement {
     r.querySelector("ha-card").classList.toggle("fixed-height", this._hasFixedGridRows());
     this._startResizeObserver();
   }
+  // Measure only the horizontal strip. Scrolling the whole dashboard would interrupt browsing.
+  _selectionOffset(strip) {
+    const selected = strip.querySelector('[aria-pressed="true"]');
+    if (!selected) return 0;
+    const item = selected.getBoundingClientRect();
+    const row = strip.getBoundingClientRect();
+    const inset = parseFloat(getComputedStyle(strip).paddingLeft) || 0;
+    const left = item.left - row.left - inset;
+    const right = item.right - row.right + inset;
+    return left < -1 ? left : right > 1 ? right : 0;
+  }
   _render(showSnapshot = false) {
     const b = this.shadowRoot && this.shadowRoot.getElementById("body");
     if (!b) return;
@@ -1121,6 +1141,9 @@ class FrigateDeliveryCard extends HTMLElement {
       b.innerHTML = chips + `<div class="empty">${escapeHtml(this._emptyMessage())}</div>`;
     } else {
       const ev = list[this._idx];
+      const previousStrip = b.querySelector(".thumbs, .tl");
+      const scrollLeft = previousStrip?.scrollLeft || 0;
+      const follow = showSnapshot || !previousStrip || !this._selectionOffset(previousStrip);
       const tl = view === "timeline" ? `<div class="tl">${list.map((e, i) => this._choice(e, i === this._idx, i)).join("")}</div>` : "";
       const stage = `
         <div class="stage" id="stage">
@@ -1141,8 +1164,9 @@ class FrigateDeliveryCard extends HTMLElement {
         this._snapshotControls(b.querySelector("#stage"), ev, list.length);
       }
       b.querySelectorAll(".thumbs button, .pill").forEach((el) => el.onclick = () => this._goTo(Number(el.dataset.i)));
-      const selected = b.querySelector(".pill.on");
-      if (selected) selected.scrollIntoView({ block: "nearest", inline: "nearest" });
+      const strip = b.querySelector(".thumbs, .tl");
+      strip.scrollLeft = scrollLeft;
+      if (follow) strip.scrollLeft += this._selectionOffset(strip);
     }
     b.querySelectorAll(".chip").forEach(
       (el) => el.onclick = () => {

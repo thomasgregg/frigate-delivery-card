@@ -395,6 +395,82 @@ describe("Shared event navigation", () => {
     expect(inset()).toBe("8px");
   });
 
+  it("defers thumbnail requests but loads both full snapshots immediately", async () => {
+    const { root, click } = await mount();
+    expect(root.querySelectorAll('.thumbs img[loading="lazy"]')).toHaveLength(events.length);
+    click("#fs");
+    expect(root.querySelectorAll(".stage img, .lb img")).toHaveLength(2);
+    expect(root.querySelector('.stage img[loading="lazy"], .lb img[loading="lazy"]')).toBeNull();
+  });
+
+  it.each(["reel", "timeline"])("keeps the selection visible without resetting a manually scrolled %s", async (view) => {
+    vi.useFakeTimers();
+    const { root, click, hass } = await mount({ view, refresh: 2 });
+    const strip = () => root.querySelector<HTMLElement>(".thumbs, .tl")!;
+    // Two 80px entries fit. Model horizontal positions only, leaving the dashboard stationary.
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      if (this === strip()) return new DOMRect(0, 0, 160, 40);
+      return new DOMRect(Number(this.dataset.i || 0) * 80 - strip().scrollLeft, 0, 80, 40);
+    });
+    strip().scrollLeft = 80;
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(strip().scrollLeft).toBe(80);
+    click('[data-i="2"]');
+    expect(strip().scrollLeft).toBe(80);
+    hass.callWS.mockResolvedValueOnce([{ ...events[0], id: "new", start_time: 400 }, ...events]);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(strip().scrollLeft).toBe(160);
+    click(".stage .next");
+    expect(strip().scrollLeft).toBe(0);
+    click("#fs");
+    click(".lb .prev");
+    expect(strip().scrollLeft).toBe(160);
+  });
+
+  it.each([true, false])("clears an expired filter only after a successful refresh (show_all=%s)", async (show_all) => {
+    vi.useFakeTimers();
+    const { root, click, hass, snapshot } = await mount({ show_all, refresh: 2 });
+    click('.chip[data-co="ups"]');
+    hass.callWS.mockRejectedValueOnce(new Error("offline"));
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(snapshot(".stage")).toContain("/middle/");
+    hass.callWS.mockResolvedValueOnce([events[0]]);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(snapshot(".stage")).toContain("/latest/");
+    expect(root.querySelector(".empty")).toBeNull();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(root.querySelectorAll(".thumbs button")).toHaveLength(3);
+  });
+
+  it.each(["success", "failure"])("ignores an older refresh's late %s", async (result) => {
+    vi.useFakeTimers();
+    const { root, hass, snapshot } = await mount({ refresh: 2 });
+    let finish!: () => void;
+    hass.callWS.mockReturnValueOnce(new Promise((resolve, reject) => {
+      finish = () => result === "success" ? resolve([events[0]]) : reject(new Error("stale"));
+    })).mockResolvedValueOnce([events[1]]);
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(snapshot(".stage")).toContain("/middle/");
+    finish();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(root.querySelector("ha-alert")).toBeNull();
+    expect(snapshot(".stage")).toContain("/middle/");
+  });
+
+  it("discards a superseded vehicle response before requesting more categories", async () => {
+    vi.useFakeTimers();
+    const { hass, snapshot } = await mount({ refresh: 2, persons: true, unrecognized: true });
+    let finish!: (value: unknown[]) => void;
+    hass.callWS.mockClear().mockResolvedValueOnce([events[0]])
+      .mockReturnValueOnce(new Promise(resolve => { finish = resolve; }))
+      .mockResolvedValueOnce([events[1]]).mockResolvedValueOnce([]).mockResolvedValueOnce([]);
+    await vi.advanceTimersByTimeAsync(4000);
+    finish([]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hass.callWS).toHaveBeenCalledTimes(5);
+    expect(snapshot(".stage")).toContain("/middle/");
+  });
+
   it("keeps thumbnails horizontally scrollable with HA's thin themed scrollbar", async () => {
     const { root } = await mount();
     const strip = root.querySelector(".thumbs")!;
