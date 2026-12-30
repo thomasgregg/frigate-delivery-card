@@ -1,7 +1,12 @@
 # Writing release notes
 
-Create a Markdown file named after the tag, such as [v1.29.0.md](v1.29.0.md). The first line is a short heading that describes the main change. The release workflow adds the version to the title and appends the GitHub star request.
+Create a Markdown file named after the Git tag. Use [the fullscreen release](v1.29.0.md) as a feature example and [the filter clarification](v1.27.1.md) for a small fix.
 
-Lead with what someone can do on their dashboard. Explain where to find the feature and describe any changes to existing behavior. For fixes, name the symptom and when it occurred. Keep the notes specific to this version.
+- Write one short, descriptive heading. GitHub displays the version in the tag, so omit it from the heading and visible text.
+- Start with what changed on the dashboard. For a fix, explain the symptom and when someone would have seen it.
+- Give exact setting names and defaults where they matter. Put migration steps first if an existing configuration needs attention.
+- Keep small changes to a paragraph or two. Use short headings for longer notes.
+- End with a **View changes** link comparing the previous tag with this one. Keep version numbers inside the link destination.
+- Leave out emoji and requests for stars. The release workflow adds one linked star request automatically.
 
-Include an **Updating** section with any required steps. Put breaking changes and migration instructions first when they apply. Finish with a comparison link from the previous release to this tag.
+Preview the final title and body with `node scripts/release-notes.mjs <tag>`, replacing `<tag>` with the release tag.
