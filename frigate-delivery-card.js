@@ -142,7 +142,7 @@ function localize(key, language, replacements = {}) {
     template
   );
 }
-const FDC_VERSION = "1.30.0-beta.17";
+const FDC_VERSION = "1.30.0-beta.18";
 const FDC_COLORS = {
   dhl: { bg: "#FFCC00", fg: "#D40511" },
   dpd: { bg: "#DC0032", fg: "#FFFFFF" },
@@ -689,13 +689,10 @@ class FrigateDeliveryCard extends HTMLElement {
     this._resizeFrame = requestAnimationFrame(() => {
       this._resizeFrame = null;
       this._updateHeightMode();
+      this._alignStrip(this.shadowRoot.querySelector(".thumbs, .tl"));
     });
   }
-  /**
-   * Detect a height-constrained editor preview without involving rendering or
-   * card state. The observer is deliberately limited to measuring geometry and
-   * toggling one layout class so a resize cannot restart video or data loading.
-   */
+  // Detect constrained editor previews without re-rendering the card or restarting playback.
   _updateHeightMode() {
     const card = this.shadowRoot?.querySelector("ha-card");
     const body = this.shadowRoot?.getElementById("body");
@@ -1087,6 +1084,17 @@ class FrigateDeliveryCard extends HTMLElement {
     r.querySelector("ha-card").classList.toggle("fixed-height", this._hasFixedGridRows());
     this._startResizeObserver();
   }
+  // Only follow the selection on navigation or a width change. Leave manual scrolling
+  // alone when a refresh or a height-only resize keeps the same layout.
+  _alignStrip(strip, follow = false) {
+    if (!strip) return;
+    const width = strip.clientWidth;
+    if (follow || width !== this._stripWidth) {
+      const offset = this._selectionOffset(strip);
+      if (offset) strip.scrollLeft += offset;
+    }
+    this._stripWidth = width;
+  }
   // Measure only the horizontal strip. Scrolling the whole dashboard would interrupt browsing.
   _selectionOffset(strip) {
     const selected = strip.querySelector('[aria-pressed="true"]');
@@ -1166,7 +1174,7 @@ class FrigateDeliveryCard extends HTMLElement {
       b.querySelectorAll(".thumbs button, .pill").forEach((el) => el.onclick = () => this._goTo(Number(el.dataset.i)));
       const strip = b.querySelector(".thumbs, .tl");
       strip.scrollLeft = scrollLeft;
-      if (follow) strip.scrollLeft += this._selectionOffset(strip);
+      this._alignStrip(strip, follow);
     }
     b.querySelectorAll(".chip").forEach(
       (el) => el.onclick = () => {

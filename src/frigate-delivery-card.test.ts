@@ -427,6 +427,44 @@ describe("Shared event navigation", () => {
     expect(strip().scrollLeft).toBe(160);
   });
 
+  it.each(["reel", "timeline"])("keeps the selected %s entry visible across width changes without restarting playback", async (view) => {
+    vi.useFakeTimers();
+    let resize!: () => void;
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(callback: () => void) { resize = callback; }
+      observe() {}
+      disconnect() {}
+    });
+    const { root, click, hass } = await mount({ view, grid_options: { rows: 4 } });
+    click('[data-i="2"]');
+    click("#play");
+    const player = root.querySelector("ha-hls-player")!;
+    const row = root.querySelector<HTMLElement>(".thumbs, .tl")!;
+    const selected = row.querySelector<HTMLElement>('[aria-pressed="true"]')!;
+    let width = 300;
+    Object.defineProperty(row, "clientWidth", { get: () => width });
+    vi.spyOn(row, "getBoundingClientRect").mockImplementation(() => new DOMRect(0, 0, width, 40));
+    vi.spyOn(selected, "getBoundingClientRect").mockImplementation(() =>
+      new DOMRect(200 - row.scrollLeft, 0, 100, 40));
+    const layout = async (nextWidth: number) => {
+      width = nextWidth;
+      resize();
+      await vi.advanceTimersByTimeAsync(32);
+    };
+    await layout(300);
+    expect(row.scrollLeft).toBe(0);
+    await layout(160);
+    expect(row.scrollLeft).toBe(140);
+    row.scrollLeft = 0;
+    await layout(160); // A height-only update must respect manual browsing.
+    expect(row.scrollLeft).toBe(0);
+    await layout(300);
+    await layout(160);
+    expect(row.scrollLeft).toBe(140);
+    expect(root.querySelector("ha-hls-player")).toBe(player);
+    expect(hass.callWS).toHaveBeenCalledTimes(2);
+  });
+
   it.each([true, false])("clears an expired filter only after a successful refresh (show_all=%s)", async (show_all) => {
     vi.useFakeTimers();
     const { root, click, hass, snapshot } = await mount({ show_all, refresh: 2 });
