@@ -10,8 +10,8 @@ const de = {
   cameraHelp: "Wie in der Frigate-Konfiguration benannt",
   cameraLabel: "Frigate-Kameraname (wie in der Frigate-Konfiguration)",
   clipsLabel: "Schaltfläche zur Clip-Wiedergabe (erfordert aktivierte Frigate-Aufzeichnung)",
-  clipRequiresRecord: "Clips erfordern eine aktivierte Aufzeichnung in Frigate.",
-  clipUnavailable: "Für dieses Ereignis ist kein Clip verfügbar.",
+  clipPlaybackFailed: "Der Clip konnte nicht abgespielt werden.",
+  retry: "Erneut versuchen",
   close: "Schließen",
   customCardDescription: "Frigate-Ereignisschnappschüsse, nach sub_label (Zustelldienste, Gesichter, Kennzeichen) gefiltert, mit Diashow, Zeitleiste, Filterchips und Clip-Wiedergabe.",
   eventSnapshot: "Ereignis-Schnappschuss: {company}",
@@ -70,8 +70,8 @@ const en = {
   cameraHelp: "As named in your Frigate configuration",
   cameraLabel: "Frigate camera name (as in Frigate configuration)",
   clipsLabel: "Clip playback button (requires 'record' to be enabled in Frigate)",
-  clipRequiresRecord: "Clips require 'record' to be enabled in Frigate.",
-  clipUnavailable: "No clip available for this event.",
+  clipPlaybackFailed: "Couldn’t play this clip.",
+  retry: "Retry",
   close: "Close",
   customCardDescription: "Frigate event snapshots filtered by sub_label (delivery companies, faces, plates) with slideshow, timeline, filter chips and clip playback.",
   eventSnapshot: "{company} event snapshot",
@@ -144,7 +144,7 @@ function localize(key, language, replacements = {}) {
     template
   );
 }
-const FDC_VERSION = "1.30.0-beta.6";
+const FDC_VERSION = "1.30.0-beta.7";
 const FDC_COLORS = {
   dhl: { bg: "#FFCC00", fg: "#D40511" },
   dpd: { bg: "#DC0032", fg: "#FFFFFF" },
@@ -807,6 +807,7 @@ class FrigateDeliveryCard extends HTMLElement {
     if (!video) return;
     clearTimeout(this._clipStartup);
     video.onerror = null;
+    video.onloadedmetadata = null;
     video.onloadeddata = null;
     video.onplaying = null;
     video.pause();
@@ -857,13 +858,26 @@ class FrigateDeliveryCard extends HTMLElement {
   }
   // Keep the same player and controls when falling back from native HLS to MP4.
   async _loadClip(video, id) {
+    video.controls = false;
     const loading = document.createElement("ha-spinner");
     video.after(loading);
     const mp4 = `/api/frigate/notifications/${id}/clip.mp4`;
     let tryingHls = Boolean(video.canPlayType("application/vnd.apple.mpegurl"));
-    const start = async (src) => {
+    const start = async (src, position = 0, paused = false) => {
       if (!video.isConnected) return;
+      if (position > 0) {
+        video.onloadedmetadata = () => {
+          video.onloadedmetadata = null;
+          if (position < video.duration) video.currentTime = position;
+        };
+      }
+      video.controls = paused;
       video.src = src;
+      if (paused) {
+        loading.remove();
+        return;
+      }
+      if (!loading.isConnected) video.after(loading);
       try {
         await video.play();
       } catch {
@@ -874,15 +888,12 @@ class FrigateDeliveryCard extends HTMLElement {
       loading.remove();
       video.controls = true;
     };
-    const stopRetry = () => {
+    video.onloadeddata = video.onplaying = () => clearTimeout(this._clipStartup);
+    const useMp4 = () => {
       clearTimeout(this._clipStartup);
       tryingHls = false;
+      start(mp4, video.currentTime, video.controls && video.paused);
     };
-    const useMp4 = () => {
-      stopRetry();
-      start(mp4);
-    };
-    video.onloadeddata = video.onplaying = stopRetry;
     video.onerror = () => {
       if (!video.isConnected) return;
       if (tryingHls) return useMp4();
@@ -890,7 +901,18 @@ class FrigateDeliveryCard extends HTMLElement {
       this._releaseVideo(video);
       const alert = document.createElement("ha-alert");
       alert.setAttribute("alert-type", "error");
-      alert.textContent = this._t("clipUnavailable") + " " + this._t("clipRequiresRecord");
+      alert.textContent = this._t("clipPlaybackFailed");
+      const retry = document.createElement("ha-button");
+      retry.slot = "action";
+      retry.setAttribute("appearance", "plain");
+      retry.textContent = this._t("retry");
+      retry.onclick = (event) => {
+        event.stopPropagation();
+        if (!alert.isConnected) return;
+        alert.replaceWith(video);
+        this._loadClip(video, id);
+      };
+      alert.append(retry);
       video.replaceWith(alert);
     };
     if (!tryingHls) return start(mp4);

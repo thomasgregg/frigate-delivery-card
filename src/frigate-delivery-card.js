@@ -21,7 +21,7 @@ import {
   resolveLocale,
 } from "./localize";
 
-const FDC_VERSION = "1.30.0-beta.6";
+const FDC_VERSION = "1.30.0-beta.7";
 
 /** Brand colors for well-known delivery sub_labels (bg / fg). */
 const FDC_COLORS = {
@@ -751,6 +751,7 @@ class FrigateDeliveryCard extends HTMLElement {
     if (!video) return;
     clearTimeout(this._clipStartup);
     video.onerror = null;
+    video.onloadedmetadata = null;
     video.onloadeddata = null;
     video.onplaying = null;
     video.pause();
@@ -807,14 +808,27 @@ class FrigateDeliveryCard extends HTMLElement {
   // Keep the same player and controls when falling back from native HLS to MP4.
   async _loadClip(video, id) {
     // iOS otherwise shows a second Play prompt while the source is loading.
+    video.controls = false;
     const loading = document.createElement("ha-spinner");
     video.after(loading);
     const mp4 = `/api/frigate/notifications/${id}/clip.mp4`;
     let tryingHls = Boolean(video.canPlayType("application/vnd.apple.mpegurl"));
 
-    const start = async (src) => {
+    const start = async (src, position = 0, paused = false) => {
       if (!video.isConnected) return;
+      if (position > 0) {
+        video.onloadedmetadata = () => {
+          video.onloadedmetadata = null;
+          if (position < video.duration) video.currentTime = position;
+        };
+      }
+      video.controls = paused;
       video.src = src;
+      if (paused) {
+        loading.remove();
+        return;
+      }
+      if (!loading.isConnected) video.after(loading);
       try {
         await video.play();
       } catch {
@@ -827,16 +841,14 @@ class FrigateDeliveryCard extends HTMLElement {
       loading.remove();
       video.controls = true;
     };
-    const stopRetry = () => {
+    // The timer only covers startup. A fatal HLS error can occur later,
+    // including after loadeddata but before the picture starts moving.
+    video.onloadeddata = video.onplaying = () => clearTimeout(this._clipStartup);
+    const useMp4 = () => {
       clearTimeout(this._clipStartup);
       tryingHls = false;
+      start(mp4, video.currentTime, video.controls && video.paused);
     };
-    const useMp4 = () => {
-      stopRetry();
-      start(mp4);
-    };
-    // Never switch sources once the first frame is available.
-    video.onloadeddata = video.onplaying = stopRetry;
     video.onerror = () => {
       if (!video.isConnected) return;
       if (tryingHls) return useMp4();
@@ -844,7 +856,18 @@ class FrigateDeliveryCard extends HTMLElement {
       this._releaseVideo(video);
       const alert = document.createElement("ha-alert");
       alert.setAttribute("alert-type", "error");
-      alert.textContent = this._t("clipUnavailable") + " " + this._t("clipRequiresRecord");
+      alert.textContent = this._t("clipPlaybackFailed");
+      const retry = document.createElement("ha-button");
+      retry.slot = "action";
+      retry.setAttribute("appearance", "plain");
+      retry.textContent = this._t("retry");
+      retry.onclick = (event) => {
+        event.stopPropagation();
+        if (!alert.isConnected) return;
+        alert.replaceWith(video);
+        this._loadClip(video, id);
+      };
+      alert.append(retry);
       video.replaceWith(alert);
     };
     if (!tryingHls) return start(mp4);

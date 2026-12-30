@@ -542,7 +542,7 @@ describe("Shared event navigation", () => {
     expect(video.controls).toBe(true);
   });
 
-  it("does not restart a clip after the first frame or a language change", async () => {
+  it("keeps a playing clip across language changes and resumes on MP4 after an HLS error", async () => {
     vi.spyOn(HTMLVideoElement.prototype, "canPlayType").mockReturnValue("probably");
     const { root, hass, click } = await mount();
     hass.callWS.mockResolvedValueOnce({ path: "/playlist.m3u8" });
@@ -552,11 +552,78 @@ describe("Shared event navigation", () => {
     video.dispatchEvent(new Event("loadeddata"));
     card.hass = makeHass("en");
     expect(root.querySelector("#clipvid")).toBe(video);
+    expect(video.src).toContain("/playlist.m3u8");
+    video.currentTime = 4;
+    video.dispatchEvent(new Event("error"));
+    expect(video.src).toContain("/latest/clip.mp4");
+    expect(root.querySelector(".stage ha-alert")).toBeNull();
+    Object.defineProperty(video, "duration", { configurable: true, value: 30 });
+    video.currentTime = 0;
+    video.dispatchEvent(new Event("loadedmetadata"));
+    expect(video.currentTime).toBe(4);
     video.dispatchEvent(new Event("error"));
     expect(root.querySelector(".stage ha-alert")).not.toBeNull();
     expect(video.hasAttribute("src")).toBe(false);
     click("#play");
     expect(root.querySelector(".stage img")).not.toBeNull();
+  });
+
+  it("falls back when HLS fails between the first frame and playback", async () => {
+    vi.spyOn(HTMLVideoElement.prototype, "canPlayType").mockReturnValue("maybe");
+    vi.spyOn(HTMLVideoElement.prototype, "play").mockReturnValueOnce(new Promise<void>(() => {}));
+    const { root, click, hass } = await mount();
+    hass.callWS.mockResolvedValueOnce({ path: "/playlist.m3u8" });
+    click("#fs");
+    click(".lbplay");
+    const video = root.querySelector("video")!;
+    await vi.waitFor(() => expect(video.src).toContain("playlist.m3u8"));
+    video.dispatchEvent(new Event("loadeddata"));
+    video.dispatchEvent(new Event("error"));
+    await vi.waitFor(() => expect(video.controls).toBe(true));
+    expect(video.src).toContain("/latest/clip.mp4");
+    expect(root.querySelector("ha-alert, ha-spinner")).toBeNull();
+  });
+
+  it("does not resume a paused clip on a fatal stream error", async () => {
+    vi.spyOn(HTMLVideoElement.prototype, "canPlayType").mockReturnValue("maybe");
+    const play = vi.spyOn(HTMLVideoElement.prototype, "play");
+    const { root, click, hass } = await mount();
+    hass.callWS.mockResolvedValueOnce({ path: "/playlist.m3u8" });
+    click("#play");
+    const video = root.querySelector("video")!;
+    await vi.waitFor(() => expect(video.controls).toBe(true));
+    video.pause();
+    video.dispatchEvent(new Event("error"));
+    expect(video.src).toContain("/latest/clip.mp4");
+    expect(video.paused && video.controls).toBe(true);
+    expect(play).toHaveBeenCalledOnce();
+    expect(root.querySelector("ha-spinner")).toBeNull();
+  });
+
+  it.each(["inline", "fullscreen"])("retries the same event in %s without blaming recording settings", async (mode) => {
+    const { root, click } = await mount();
+    if (mode === "fullscreen") click("#fs");
+    const area = mode === "fullscreen" ? ".lb" : ".stage";
+    click(area + " .next");
+    click(area + (mode === "fullscreen" ? " .lbplay" : " #play"));
+    const video = root.querySelector("video")!;
+    const poster = video.poster;
+    for (let i = 0; i < 2; i++) {
+      await vi.waitFor(() => expect(video.controls).toBe(true));
+      video.dispatchEvent(new Event("error"));
+      const alert = root.querySelector(area + " ha-alert")!;
+      expect(alert.textContent).toContain("Der Clip konnte nicht abgespielt werden.");
+      expect(alert.textContent).not.toContain("Frigate");
+      const retry = alert.querySelector<HTMLElement>('ha-button[slot="action"]')!;
+      expect(retry.textContent).toBe("Erneut versuchen");
+      retry.click();
+      expect(root.querySelector(area + " video")).toBe(video);
+      expect(video.src).toContain("/middle/clip.mp4");
+      expect(video.poster).toBe(poster);
+      expect(root.querySelector("ha-alert")).toBeNull();
+    }
+    click(mode === "fullscreen" ? ".lbclose" : "#play");
+    expect(root.querySelector("video, ha-spinner")).toBeNull();
   });
 
   it("uses MP4 when playlist signing fails", async () => {
