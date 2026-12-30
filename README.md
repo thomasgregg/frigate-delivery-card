@@ -17,7 +17,7 @@ It works especially well with Frigate+ logo recognition for couriers such as DHL
 - **Brand-colored badges** for every courier the Frigate+ model supports (DHL, DPD, GLS, UPS, Amazon, Hermes, FedEx, USPS, PostNL, PostNord, Royal Mail, An Post, Canada Post, Purolator, NZ Post) on captions, chips and timeline pills; unknown couriers fall back to theme colors
 - **Sort order** — newest first (default) or oldest first
 - **Clip playback** — select Play on a snapshot to open the recording in Home Assistant’s viewer. The card uses the same HLS player as Media Browser. Use the player’s fullscreen control to enlarge the video, or the photo button in the header to return to the snapshot. Set `clips: false` to hide Play.
-- **Enlarged view** — tap the image or the expand button. Home Assistant opens a bottom sheet on small screens and a dialog on larger screens. Use the arrows to browse filtered events. Changing events stops playback and shows the next snapshot. On narrow videos, the arrows move into the header. Close with × or swipe down on the sheet to resume the slideshow from your selection.
+- **Enlarged view** — tap the image or the expand button. Home Assistant opens a swipeable sheet with the same height as More Info on small screens and a dialog on larger screens. Use the arrows to browse filtered events. Changing events stops playback and shows the next snapshot. On narrow videos, the arrows move into the header. Close with × or swipe down on the sheet to resume the slideshow from your selection.
 - **"Other" stops** (optional, `unrecognized: true`) — also show vehicles that stopped without any courier logo, as a gray **OTHER** category. Catches unbranded subcontractor vans (looking at you, Amazon DSPs) that no logo model can identify. The minimum stop duration (`unrecognized_min_duration`, default 30 s) filters out drive-bys
 - **PERSON category** (optional, `persons: true`) — also show every person event as its own teal **PERSON** chip: couriers walking to the door, visitors, passers-by. Note that person and vehicle events are separate objects in Frigate, so a delivery shows up as both a courier event and a person event
 - **Thumbnail fallback** — events without a saved snapshot (e.g. brief drive-by detections) are still shown using Frigate's always-available event thumbnail
@@ -25,7 +25,7 @@ It works especially well with Frigate+ logo recognition for couriers such as DHL
 - **English and German** — the card and visual editor automatically follow each user's Home Assistant profile language; regional variants and formatting preferences are respected, with English fallback
 - **Auto-advancing slideshow** with configurable interval, pauses on hover
 - **Filter chips** per company/sub_label with live event counts; tapping the active chip clears the filter, the OTHER chip always comes last, and the ALL chip can be hidden with `show_all: false`
-- **Time-range based** — rolling window (e.g. last 24 h) or **today only** (since local midnight); retention is handled entirely by your Frigate settings
+- **Time-range based** — rolling window (e.g. last 24 h) or **today only** (since midnight in the profile time zone); retention is handled entirely by your Frigate settings
 - **Auto-refresh** (default every 2 minutes)
 - Also filters by `labels` and `zones`, so it doubles as e.g. a *"person at the mailbox"* card
 - Theme-aware styling, no runtime dependencies, ~13 KB compressed
@@ -41,14 +41,20 @@ The card talks to the [Frigate Home Assistant integration](https://github.com/bl
 - For delivery company recognition: a [Frigate+](https://frigate.video/plus/) model that assigns company sub_labels, with the labels listed under `objects: track:` in your Frigate config
 - Clip playback requires recordings in Frigate and **Enable the media browser** in the Frigate integration’s options. The player is an internal Home Assistant frontend component, so availability can vary with the installed frontend.
 
-## Languages
+## Themes and languages
 
-Frigate Delivery Card currently supports **English and German**. The card and
-its graphical editor automatically follow the language selected in each Home
-Assistant user profile and update when that language changes. German regional
-variants such as `de-DE` and `de-AT` use the German translation while retaining
-their regional date and time formatting. Unsupported languages fall back safely
-to English.
+The card inherits the dashboard theme. Filters and timeline entries use Home
+Assistant buttons. Courier colors stay recognizable in light and dark themes.
+White controls on a dark background keep the arrows visible over camera images.
+
+Home Assistant supplies the shared navigation and playback labels. The card
+and editor translate Frigate-specific text into **English and German**, with
+English as the fallback. Regional language variants such as `de-AT` retain their
+own date and time formatting.
+
+Event times and the **Today** filter follow your Home Assistant profile. If you
+choose the server time zone, midnight stays aligned with your home while you
+travel. A rolling window always covers the configured number of hours.
 
 Configuration keys and values remain unchanged and untranslated, so existing
 YAML continues to work in every language.
@@ -91,7 +97,7 @@ To configure the card visually, edit your dashboard, select **Add card**, and se
 | `unrecognized` | boolean | `false` | Also show vehicle stops without a courier logo as an "unrecognized" category |
 | `unrecognized_min_duration` | number | `30` | Minimum stop duration in seconds to count as an OTHER stop |
 | `persons` | boolean | `false` | Also show all person events as a PERSON category |
-| `period` | string | `hours` | Time range: `hours` (rolling look-back window) or `today` (since local midnight) |
+| `period` | string | `hours` | Time range: `hours` (rolling look-back window) or `today` (since midnight in the profile time zone) |
 | `hours` | number | `24` | Look-back window in hours (only used when `period: hours`) |
 | `limit` | number | `100` | Maximum events to fetch |
 | `slideshow` | number | `6` | Auto-advance interval in seconds, `0` to disable |
@@ -119,7 +125,7 @@ camera: entrance
 hours: 24
 ```
 
-**Timeline — brand-colored time pills, deliveries today only (resets at local midnight):**
+**Timeline — brand-colored time pills, deliveries today only (resets at midnight in the profile time zone):**
 
 ```yaml
 type: custom:frigate-delivery-card

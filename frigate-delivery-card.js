@@ -32,7 +32,7 @@ const de = {
   otherCategory: "Sonstige",
   periodHours: "Gleitendes Zeitfenster (letzte N Stunden)",
   periodLabel: "Zeitraum",
-  periodToday: "Heute (seit Mitternacht, Ortszeit)",
+  periodToday: "Heute (seit Mitternacht in der Zeitzone deines Profils)",
   personCategory: "Person",
   personsLabel: "PERSON: alle Personenereignisse anzeigen",
   playClip: "Clip abspielen",
@@ -91,7 +91,7 @@ const en = {
   otherCategory: "Other",
   periodHours: "Rolling window (look back N hours)",
   periodLabel: "Time range",
-  periodToday: "Today (since local midnight)",
+  periodToday: "Today (since midnight in your profile time zone)",
   personCategory: "Person",
   personsLabel: "PERSON: show all person events",
   playClip: "Play clip",
@@ -142,7 +142,7 @@ function localize(key, language, replacements = {}) {
     template
   );
 }
-const FDC_VERSION = "1.30.0-beta.9";
+const FDC_VERSION = "1.30.0-beta.10";
 const FDC_COLORS = {
   dhl: { bg: "#FFCC00", fg: "#D40511" },
   dpd: { bg: "#DC0032", fg: "#FFFFFF" },
@@ -159,12 +159,36 @@ const FDC_COLORS = {
   canada_post: { bg: "#E31837", fg: "#FFFFFF" },
   purolator: { bg: "#003087", fg: "#FFFFFF" },
   nzpost: { bg: "#E4002B", fg: "#FFFFFF" },
-  person: { bg: "#00897B", fg: "#FFFFFF" },
-  other: { bg: "#607D8B", fg: "#FFFFFF" }
+  person: { bg: "var(--teal-color,#00897B)", fg: "var(--text-primary-color,#fff)" },
+  other: { bg: "var(--blue-grey-color,#607D8B)", fg: "var(--text-primary-color,#fff)" }
 };
+const companyColors = (co) => Object.hasOwn(FDC_COLORS, co) ? FDC_COLORS[co] : void 0;
 const fdcLanguage = (hass, internationalization) => resolveLanguage(
   internationalization?.locale?.language ?? internationalization?.language ?? hass?.locale?.language ?? hass?.language
 );
+const HA_ACTIONS = {
+  previousEvent: "ui.common.previous",
+  nextEvent: "ui.common.next",
+  playClip: "ui.components.media-browser.play",
+  enlarge: "ui.common.expand",
+  backToImage: "ui.common.back"
+};
+function dayWindow(now, timeZone) {
+  const calendar = new Intl.DateTimeFormat("en-US", { timeZone });
+  const today = calendar.format(now);
+  const boundary = (direction) => {
+    let inside = Math.floor(now / 1e3);
+    let outside = inside + direction * 36 * 3600;
+    while (Math.abs(outside - inside) > 1) {
+      const mid = Math.floor((inside + outside) / 2);
+      if (calendar.format(mid * 1e3) === today) inside = mid;
+      else outside = mid;
+    }
+    return (direction < 0 ? inside : outside) * 1e3;
+  };
+  const start = boundary(-1);
+  return { start, next: boundary(1), calendar, yesterday: calendar.format(start - 1), timeZone };
+}
 const escapeHtml = (value) => String(value ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&#39;");
 const FDC_SCHEMA = (copy) => [
   { name: "camera", required: true, selector: { text: {} } },
@@ -400,8 +424,7 @@ class FrigateDeliveryCardEditor extends HTMLElement {
     const helpers = FDC_HELPERS(copy);
     if (!this._form) {
       this.style.display = "block";
-      this.style.padding = "0 4px 4px";
-      this.style.overflow = "visible";
+      this.style.padding = "0 var(--ha-space-1,4px) var(--ha-space-1,4px)";
       this._form = document.createElement("ha-form");
       this._form.addEventListener("value-changed", (ev) => {
         const cfg = { ...this._config, ...ev.detail.value };
@@ -537,7 +560,7 @@ class FrigateDeliveryCard extends HTMLElement {
   connectedCallback() {
     if (!this._languageObserver && typeof MutationObserver !== "undefined") {
       this._languageObserver = new MutationObserver(() => {
-        if (!this._internationalization && this._loaded) this._render();
+        if (!this._internationalization && this._hass) this._syncLocale();
       });
       this._languageObserver.observe(document.documentElement, {
         attributes: true,
@@ -553,21 +576,19 @@ class FrigateDeliveryCard extends HTMLElement {
       event.context = "hassInternationalization";
       event.subscribe = true;
       event.callback = (internationalization, unsubscribe) => {
-        const previousLanguage = this._language();
         this._internationalization = internationalization;
         this._unsubscribeInternationalization = unsubscribe;
-        if (this._language() !== previousLanguage && this._loaded) this._render();
+        if (this._hass) this._syncLocale();
       };
       this.dispatchEvent(event);
     }
     if (this.shadowRoot) this._startResizeObserver();
   }
   set hass(h) {
-    const hadHass = Boolean(this._hass);
-    const previousLanguage = this._language();
+    const previous = this._hass;
     this._hass = h;
     if (!this.shadowRoot) this._build();
-    if (hadHass && this._language() !== previousLanguage && this._loaded) this._render();
+    if (!previous || previous.locale !== h.locale || previous.language !== h.language || previous.config?.time_zone !== h.config?.time_zone) this._syncLocale();
     if (!this._booted) {
       this._booted = true;
       this._fetch();
@@ -596,7 +617,48 @@ class FrigateDeliveryCard extends HTMLElement {
   _language() {
     return fdcLanguage(this._hass, this._internationalization);
   }
+  _syncLocale() {
+    const locale = this._internationalization?.locale ?? this._hass.locale ?? {};
+    const timeZone = locale.time_zone === "local" ? void 0 : this._hass.config?.time_zone;
+    const language = this._language();
+    const key = [language, locale.time_format, locale.date_format, timeZone].join("|");
+    if (this._localeKey === key) return;
+    this._localeKey = key;
+    const changedZone = timeZone !== this._timeZone;
+    this._timeZone = timeZone;
+    const hour12 = locale.time_format === "12" || locale.time_format !== "24" && new Intl.DateTimeFormat(locale.time_format === "system" ? void 0 : language, { hour: "numeric" }).resolvedOptions().hour12;
+    this._clock = new Intl.DateTimeFormat(language, {
+      hour: "numeric",
+      minute: "2-digit",
+      hourCycle: hour12 ? "h12" : "h23",
+      timeZone
+    });
+    this._datePreference = locale.date_format;
+    this._date = new Intl.DateTimeFormat(locale.date_format === "system" ? void 0 : language, {
+      day: "numeric",
+      month: "numeric",
+      year: "numeric",
+      timeZone
+    });
+    if (changedZone && this._booted && this._cfg.period === "today") {
+      this._scheduleMidnight();
+      this._fetch();
+    }
+    if (this._loaded) this._render();
+  }
+  _day() {
+    const now = Date.now();
+    const day = this._dayWindow;
+    if (!day || day.timeZone !== this._timeZone || now < day.start || now >= day.next)
+      this._dayWindow = dayWindow(now, this._timeZone);
+    return this._dayWindow;
+  }
   _t(key, replacements) {
+    const haKey = HA_ACTIONS[key];
+    if (haKey) {
+      const label = this._hass?.localize?.(haKey);
+      if (label && label !== haKey) return label;
+    }
     return localize(key, this._language(), replacements);
   }
   _companyLabel(company) {
@@ -659,19 +721,18 @@ class FrigateDeliveryCard extends HTMLElement {
     if (this._mid) clearTimeout(this._mid);
     this._mid = null;
     if (this._cfg.period !== "today") return;
-    const next = /* @__PURE__ */ new Date();
-    next.setHours(24, 0, 5, 0);
+    const { next } = this._day();
     this._mid = setTimeout(() => {
       this._fetch();
       this._scheduleMidnight();
-    }, next.getTime() - Date.now());
+    }, next + 5e3 - Date.now());
   }
   _startShow() {
     this._stopShow();
     const s = Number(this._cfg.slideshow);
     if (s > 0)
       this._show = setInterval(() => {
-        if (!this._hover && !this.shadowRoot.activeElement?.matches("ha-icon-button:focus-visible") && this._list().length > 1) {
+        if (!this._hover && !this.shadowRoot.activeElement?.matches(":focus-visible") && this._list().length > 1) {
           this._goTo(this._idx + 1);
         }
       }, s * 1e3);
@@ -684,11 +745,7 @@ class FrigateDeliveryCard extends HTMLElement {
   }
   /** Unix timestamp (s) that events must start after. */
   _after() {
-    if (this._cfg.period === "today") {
-      const d = /* @__PURE__ */ new Date();
-      d.setHours(0, 0, 0, 0);
-      return Math.floor(d.getTime() / 1e3);
-    }
+    if (this._cfg.period === "today") return this._day().start / 1e3;
     return Math.floor(Date.now() / 1e3) - this._cfg.hours * 3600;
   }
   /** Localized wording for the current time range, used in the empty state. */
@@ -847,10 +904,10 @@ class FrigateDeliveryCard extends HTMLElement {
     await customElements.whenDefined("more-info-camera");
     if (!customElements.get(tag)) throw new Error(`Missing ${tag}`);
   }
-  _mediaError(key) {
+  _errorAlert(message) {
     const alert = document.createElement("ha-alert");
     alert.setAttribute("alert-type", "error");
-    alert.textContent = this._t(key);
+    alert.textContent = message;
     return alert;
   }
   async _loadClip(player, ev) {
@@ -873,22 +930,16 @@ class FrigateDeliveryCard extends HTMLElement {
       player.url = media.url;
     } catch {
       if (!player.isConnected) return;
-      player.replaceWith(this._mediaError("clipUnavailable"));
+      player.replaceWith(this._errorAlert(this._t("clipUnavailable")));
     }
   }
   _when(t) {
     const d = new Date(t * 1e3);
-    const now = /* @__PURE__ */ new Date();
+    const day = this._day();
     const language = this._language();
-    const timePreference = this._hass?.locale?.time_format;
-    const timeOptions = { hour: "2-digit", minute: "2-digit" };
-    if (timePreference === "12") timeOptions.hour12 = true;
-    if (timePreference === "24") timeOptions.hour12 = false;
-    const hm = new Intl.DateTimeFormat(language, timeOptions).format(d);
-    if (d.toDateString() === now.toDateString()) return hm;
-    const yest = new Date(now);
-    yest.setDate(now.getDate() - 1);
-    if (d.toDateString() === yest.toDateString()) {
+    const hm = this._clock.format(d);
+    if (d >= day.start && d < day.next) return hm;
+    if (day.calendar.format(d) === day.yesterday) {
       let yesterday = this._t("yesterday");
       try {
         yesterday = new Intl.RelativeTimeFormat(language, { numeric: "auto" }).format(-1, "day");
@@ -896,12 +947,8 @@ class FrigateDeliveryCard extends HTMLElement {
       }
       return `${yesterday} ${hm}`;
     }
-    const dateFormatter = new Intl.DateTimeFormat(language, {
-      day: "2-digit",
-      month: "2-digit",
-      year: "numeric"
-    });
-    const datePreference = this._hass?.locale?.date_format;
+    const dateFormatter = this._date;
+    const datePreference = this._datePreference;
     let date = dateFormatter.format(d);
     if (["DMY", "MDY", "YMD"].includes(datePreference)) {
       const parts = dateFormatter.formatToParts(d);
@@ -914,11 +961,23 @@ class FrigateDeliveryCard extends HTMLElement {
   }
   /** Inline style for a company badge; falls back to theme colors. */
   _badge(co) {
-    const c = FDC_COLORS[co];
+    const c = companyColors(co);
     return c ? `background:${c.bg};color:${c.fg};border-color:${c.bg}` : `background:var(--secondary-background-color);color:var(--primary-text-color);border-color:var(--divider-color)`;
   }
-  _snapshot(ev) {
-    return `<img src="${escapeHtml(this._img(ev.id))}" alt="${escapeHtml(this._t("eventSnapshot", { company: this._companyLabel(ev.co) }))}" onerror="this.onerror=null;this.src='${escapeHtml(this._thumb(ev.id))}'">`;
+  // Share HA's button sizing, pressed state and check icon across filters and the timeline.
+  _choice(co, label, selected, index) {
+    const timeline = index !== void 0;
+    const brand = companyColors(co);
+    const colors = brand ? `data-branded style="--wa-color-fill-normal:${brand.bg};--wa-color-on-normal:${brand.fg}"` : "";
+    const data = timeline ? `data-i="${index}" title="${escapeHtml(this._companyLabel(co))}"` : `data-co="${escapeHtml(co)}"`;
+    const kind = timeline ? "pill" : co ? "chip" : "chip all";
+    const accent = selected && !brand;
+    return `<ha-button class="${kind}${selected ? " on" : ""}" size="s" aria-pressed="${selected}"
+      variant="${accent ? "brand" : "neutral"}" appearance="${accent ? "accent" : "filled"}" ${colors} ${data}>${selected ? '<ha-icon slot="start" icon="mdi:check" aria-hidden="true"></ha-icon>' : ""}${escapeHtml(label)}</ha-button>`;
+  }
+  _snapshot(ev, thumbnail = false, selected = false) {
+    const alt = this._t(thumbnail ? "eventThumbnail" : "eventSnapshot", { company: this._companyLabel(ev.co) });
+    return `<img class="${selected ? "on" : ""}" data-fallback="${escapeHtml(this._thumb(ev.id))}" alt="${escapeHtml(alt)}" src="${escapeHtml(this._img(ev.id))}">`;
   }
   _build() {
     const r = this.attachShadow({ mode: "open" });
@@ -927,29 +986,22 @@ class FrigateDeliveryCard extends HTMLElement {
       *,*::before,*::after{box-sizing:border-box}
       ha-card{width:100%;max-width:100%;min-width:0;height:100%;overflow:hidden}
       #body,#body>*{min-width:0}
-      .chips{display:flex;gap:clamp(4px,1.2cqi,6px);padding:clamp(7px,2cqi,10px) clamp(8px,2.4cqi,12px) 0;flex-wrap:wrap;min-width:0}
-      .chip{max-width:100%;border-radius:16px;padding:clamp(7px,2cqi,9px) clamp(10px,3cqi,14px);font-size:clamp(11px,2.8cqi,12px);cursor:pointer;
-        background:var(--secondary-background-color);color:var(--primary-text-color);
-        border:1px solid var(--divider-color);text-transform:uppercase;letter-spacing:.5px;
-        font-weight:700;line-height:1.2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;touch-action:manipulation}
-      .chip.on{box-shadow:0 0 0 2.5px var(--primary-color)}
-      .chip.all.on{background:var(--primary-color);color:var(--text-primary-color,#fff);border-color:var(--primary-color)}
-      .badge{min-width:0;max-width:48%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-transform:uppercase;letter-spacing:.8px;font-weight:700;font-size:clamp(11px,2.7cqi,12px);
-        border-radius:12px;padding:2px clamp(7px,2.2cqi,10px);border:1px solid transparent;flex:none}
+      .chips,.tl{display:flex;gap:var(--ha-space-1,4px);padding:var(--ha-space-2,8px) var(--ha-space-3,12px) 0}
+      .chips{flex-wrap:wrap}
+      .chip,.pill{min-width:0;max-width:100%;text-transform:uppercase;white-space:nowrap}
+      .pill{flex:none}
+      ha-button[data-branded]{--button-color-fill-normal-hover:color-mix(in srgb,var(--wa-color-fill-normal),var(--wa-color-on-normal) 10%);
+        --button-color-fill-normal-active:color-mix(in srgb,var(--wa-color-fill-normal),var(--wa-color-on-normal) 16%)}
+      .badge{min-width:0;max-width:48%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-transform:uppercase;font-weight:var(--ha-font-weight-bold,700);font-size:var(--ha-font-size-s,12px);
+        border-radius:var(--ha-border-radius-pill,999px);padding:2px var(--ha-space-2,8px);border:1px solid transparent;flex:none}
       .tl,.thumbs{flex:none}
-      .tl{display:flex;gap:clamp(4px,1.2cqi,6px);padding:clamp(7px,2cqi,10px) clamp(8px,2.4cqi,12px) 0;overflow-x:auto;min-width:0;
-        scrollbar-width:none;-ms-overflow-style:none}
-      .tl::-webkit-scrollbar{display:none}
-      .pill{border-radius:16px;padding:clamp(7px,2cqi,9px) clamp(10px,3cqi,14px);font-size:clamp(11px,2.8cqi,12px);font-weight:700;cursor:pointer;
-        border:1px solid transparent;flex:none;letter-spacing:.5px;line-height:1.2;
-        text-transform:uppercase;white-space:nowrap;touch-action:manipulation}
+      .tl{overflow-x:auto;scrollbar-width:none}
       .stage{position:relative;min-width:0;margin:clamp(7px,2cqi,10px) clamp(8px,2.4cqi,12px);border-radius:var(--ha-card-border-radius,12px);overflow:hidden;
         aspect-ratio:16/9;background:var(--secondary-background-color);cursor:pointer}
       .stage img{width:100%;height:100%;object-fit:cover;display:block}
-      .cap{position:absolute;z-index:1;inset-inline:0;bottom:0;min-width:0;padding:clamp(16px,4cqi,20px) clamp(10px,3cqi,14px) clamp(7px,2cqi,10px);color:#fff;font-size:clamp(12px,3.2cqi,14px);font-weight:500;
+      .cap{position:absolute;z-index:1;inset-inline:0;bottom:0;min-width:0;padding:clamp(16px,4cqi,20px) clamp(10px,3cqi,14px) clamp(7px,2cqi,10px);color:#fff;font-size:var(--ha-font-size-m,14px);font-weight:var(--ha-font-weight-medium,500);
         background:linear-gradient(transparent,rgba(0,0,0,.72));display:flex;gap:8px;justify-content:space-between;align-items:baseline;pointer-events:none}
       .cap>span:last-child{min-width:0;max-width:58%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:end}
-      .cap .badge{font-size:clamp(11px,2.8cqi,12px)}
       .stage,.lb{container-type:size;--edge:var(--ha-space-2,8px)}
       .actions,:is(.stage,.lb) .nav{position:absolute;z-index:2}
       .actions{display:flex;gap:var(--ha-space-1,4px);top:var(--edge);inset-inline-end:var(--edge)}
@@ -970,10 +1022,11 @@ class FrigateDeliveryCard extends HTMLElement {
         .stage ha-icon-button{--ha-icon-button-size:var(--ha-space-8,32px);--ha-icon-button-padding-inline:0}
       }
       .thumbs{display:flex;min-width:0;gap:clamp(5px,1.6cqi,8px);overflow-x:auto;padding:0 clamp(8px,2.4cqi,12px) clamp(8px,2.4cqi,12px)}
-      .thumbs img{width:clamp(72px,22cqi,96px);height:clamp(40px,12.4cqi,54px);object-fit:cover;border-radius:clamp(6px,1.8cqi,8px);cursor:pointer;opacity:.65;flex:none;
+      .thumbs button{background:none;border:none;padding:0;cursor:pointer;flex:none}
+      .thumbs img{display:block;width:clamp(72px,22cqi,96px);height:clamp(40px,12.4cqi,54px);object-fit:cover;border-radius:var(--ha-border-radius-md,8px);opacity:.65;
         border:2px solid transparent}
       .thumbs img.on{opacity:1;border-color:var(--primary-color)}
-      .empty{min-width:0;padding:clamp(20px,6cqi,28px) clamp(12px,4cqi,16px);font-size:clamp(12px,3.2cqi,14px);line-height:1.45;text-align:center;color:var(--secondary-text-color);overflow-wrap:anywhere}
+      .empty{min-width:0;padding:var(--ha-space-6,24px) var(--ha-space-4,16px);text-align:center;color:var(--secondary-text-color);overflow-wrap:anywhere}
       ha-card.fixed-height{container-type:size}
       ha-card.fixed-height #body{display:flex;flex-direction:column;width:100%;height:100%;min-width:0;min-height:0;overflow:hidden}
       ha-card.fixed-height .chips{flex:none;flex-wrap:nowrap;overflow-x:auto;overflow-y:hidden;scrollbar-width:thin;overscroll-behavior-inline:contain}
@@ -983,9 +1036,27 @@ class FrigateDeliveryCard extends HTMLElement {
       ha-card.fixed-height .empty{display:flex;flex:1 1 auto;min-height:0;align-items:center;justify-content:center;overflow:auto}
       .lb{position:relative;width:100%;aspect-ratio:16/9;max-height:calc(90dvh - 112px);background:#000;display:grid;grid-template:100% / 100%;place-items:center}
       .lb img,ha-hls-player{width:100%;height:100%;min-height:0;min-width:0;object-fit:contain}
+      /* Same sheet and safe area as HA More Info. The drawer owns the header and bottom inset. */
+      ha-adaptive-dialog[flexcontent]{
+        --ha-bottom-sheet-height:calc(100dvh - max(var(--safe-area-inset-top,0px),48px));
+        --ha-bottom-sheet-max-height:var(--ha-bottom-sheet-height);
+        --dialog-content-padding:0;
+        --video-max-height:100%;
+      }
+      ha-adaptive-dialog[flexcontent] .lb{flex:1;min-height:0;max-height:none;aspect-ratio:auto}
+      /* Keep Play on the picture even when the sheet is taller than the snapshot. */
+      ha-adaptive-dialog[flexcontent] .lb:has(>img){grid-template-rows:auto;align-content:center}
+      ha-adaptive-dialog[flexcontent] .lb img{height:auto;max-height:100cqh}
+      .lb .actions{grid-area:1/1/2/2}
       .lb ha-alert{margin-inline:var(--ha-space-14,56px)}
       ha-card:has(+ ha-adaptive-dialog) .stage :is(.actions,.nav){visibility:hidden}
     </style><ha-card><div id="body"></div></ha-card>`;
+    r.addEventListener("error", ({ target }) => {
+      if (!(target instanceof HTMLImageElement) || !target.dataset.fallback) return;
+      const fallback = target.dataset.fallback;
+      delete target.dataset.fallback;
+      target.src = fallback;
+    }, true);
     r.host.addEventListener("mouseenter", () => this._hover = true);
     r.host.addEventListener("mouseleave", () => this._hover = false);
     r.querySelector("ha-card").classList.toggle("fixed-height", this._hasFixedGridRows());
@@ -1007,26 +1078,25 @@ class FrigateDeliveryCard extends HTMLElement {
       }
     }
     if (this._err) {
-      b.innerHTML = `<div class="empty">${escapeHtml(this._err)}</div>`;
+      b.replaceChildren(this._errorAlert(this._err));
       this._scheduleResizeCheck();
       return;
     }
+    const focused = this.shadowRoot.activeElement;
     const view = this._cfg.view;
     const rank = (x) => x === "other" ? 2 : x === "person" ? 1 : 0;
     const companies = [...new Set(this._events.map((e) => e.co))].sort((a, b2) => rank(a) - rank(b2));
-    const chips = this._events.length && view !== "timeline" ? `<div class="chips">
-          ${this._cfg.show_all !== false ? `<button class="chip all ${this._filter ? "" : "on"}" data-co="">${this._filter ? "" : "&#10003; "}${escapeHtml(this._t("all"))} (${this._events.length})</button>` : ""}
-          ${companies.map(
-      (c) => `<button class="chip ${this._filter === c ? "on" : ""}" style="${this._badge(c)}" data-co="${escapeHtml(c)}">${this._filter === c ? "&#10003; " : ""}${escapeHtml(this._companyLabel(c))} (${this._events.filter((e) => e.co === c).length})</button>`
-    ).join("")}
-        </div>` : "";
+    const filters = this._cfg.show_all === false ? companies : ["", ...companies];
+    const chips = this._events.length && view !== "timeline" ? `<div class="chips">${filters.map((co) => {
+      const label = co ? this._companyLabel(co) : this._t("all");
+      const count = co ? this._events.filter((e) => e.co === co).length : this._events.length;
+      return this._choice(co, `${label} (${count})`, (this._filter || "") === co);
+    }).join("")}</div>` : "";
     if (!list.length) {
       b.innerHTML = chips + `<div class="empty">${escapeHtml(this._emptyMessage())}</div>`;
     } else {
       const ev = list[this._idx];
-      const tl = view === "timeline" ? `<div class="tl">${list.map(
-        (e, i) => `<button class="pill ${i === this._idx ? "on" : ""}" style="${this._badge(e.co)}" title="${escapeHtml(this._companyLabel(e.co))}" data-i="${i}">${i === this._idx ? "&#10003; " : ""}${this._when(e.t)}</button>`
-      ).join("")}</div>` : "";
+      const tl = view === "timeline" ? `<div class="tl">${list.map((e, i) => this._choice(e.co, this._when(e.t), i === this._idx, i)).join("")}</div>` : "";
       const stage = `
         <div class="stage" id="stage">
           ${this._snapshot(ev)}
@@ -1035,14 +1105,14 @@ class FrigateDeliveryCard extends HTMLElement {
       ))} &#183; ${this._idx + 1}/${list.length}</span></div>
         </div>`;
       const thumbs = view === "reel" ? `<div class="thumbs">${list.map(
-        (e, i) => `<img src="${escapeHtml(this._img(e.id))}" class="${i === this._idx ? "on" : ""}" data-i="${i}" alt="${escapeHtml(this._t("eventThumbnail", { company: this._companyLabel(e.co) }))}" onerror="this.onerror=null;this.src='${escapeHtml(this._thumb(e.id))}'">`
+        (e, i) => `<button type="button" aria-pressed="${i === this._idx}" data-i="${i}">${this._snapshot(e, true, i === this._idx)}</button>`
       ).join("")}</div>` : "";
       b.innerHTML = chips + tl + stage + thumbs;
       const frame = b.querySelector("#stage");
       this._snapshotControls(frame, ev, list.length);
-      b.querySelectorAll(".thumbs img, .pill").forEach((el) => el.onclick = () => this._goTo(Number(el.dataset.i)));
-      const onPill = b.querySelector(".pill.on");
-      if (onPill) onPill.scrollIntoView({ block: "nearest", inline: "nearest" });
+      b.querySelectorAll(".thumbs button, .pill").forEach((el) => el.onclick = () => this._goTo(Number(el.dataset.i)));
+      const selected = b.querySelector(".pill.on");
+      if (selected) selected.scrollIntoView({ block: "nearest", inline: "nearest" });
     }
     b.querySelectorAll(".chip").forEach(
       (el) => el.onclick = () => {
@@ -1052,6 +1122,10 @@ class FrigateDeliveryCard extends HTMLElement {
         this._render();
       }
     );
+    if (focused?.matches(".chip, .pill, .thumbs button")) {
+      const current = focused.matches(".chip") ? [...b.querySelectorAll(".chip")].find((item) => item.dataset.co === focused.dataset.co) : b.querySelector('[data-i][aria-pressed="true"]');
+      current?.focus({ preventScroll: true });
+    }
     this._scheduleResizeCheck();
   }
   _closeViewer() {
@@ -1070,7 +1144,7 @@ class FrigateDeliveryCard extends HTMLElement {
       } catch {
         if (!frame.isConnected || this._viewer) return;
         frame.parentElement.querySelector("ha-alert")?.remove();
-        frame.after(this._mediaError("viewerUnavailable"));
+        frame.after(this._errorAlert(this._t("viewerUnavailable")));
         return;
       }
       if (!frame.isConnected || this._viewer) return;
@@ -1084,7 +1158,7 @@ class FrigateDeliveryCard extends HTMLElement {
     });
     this._viewer = dialog;
     this.shadowRoot.appendChild(dialog);
-    if (dialog.mode === "bottom-sheet") dialog.style.setProperty("--dialog-content-padding", "0");
+    dialog.flexContent = dialog.mode === "bottom-sheet";
     this._renderViewer(ev, this._list().length, poster);
     dialog.open = true;
   }

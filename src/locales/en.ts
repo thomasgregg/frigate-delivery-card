@@ -32,7 +32,7 @@ export const en = {
   otherCategory: "Other",
   periodHours: "Rolling window (look back N hours)",
   periodLabel: "Time range",
-  periodToday: "Today (since local midnight)",
+  periodToday: "Today (since midnight in your profile time zone)",
   personCategory: "Person",
   personsLabel: "PERSON: show all person events",
   playClip: "Play clip",

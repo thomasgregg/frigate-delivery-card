@@ -21,6 +21,7 @@ customElements.define("ha-hls-player", HlsPlayer);
 class AdaptiveDialog extends HTMLElement {
   open = false;
   width = "medium";
+  flexContent = false;
   get mode() { return "dialog"; }
   headerTitle = "";
   headerSubtitle = "";
@@ -228,6 +229,115 @@ describe("Shared event navigation", () => {
     vi.unstubAllGlobals();
   });
 
+  it("uses HA action labels in other languages and falls back when a key is missing", async () => {
+    const { root, click, hass } = await mount();
+    const labels: Record<string, string> = {
+      "ui.common.next": "Suivant", "ui.common.expand": "Agrandir",
+      "ui.components.media-browser.play": "Lire", "ui.common.back": "Retour",
+    };
+    card.hass = { ...hass, locale: { ...hass.locale, language: "fr-FR" },
+      localize: (key: string) => labels[key] ?? key };
+    expect(root.querySelector("#fs")?.getAttribute("label")).toBe("Agrandir");
+    expect(root.querySelector(".stage .prev")?.getAttribute("label")).toBe("Previous event");
+    expect(root.querySelector(".chip.all")?.textContent).toContain("All (3)");
+    click("#fs");
+    expect(root.querySelector(".lb .next")?.getAttribute("label")).toBe("Suivant");
+    expect(root.querySelector(".lb .play")?.getAttribute("label")).toBe("Lire");
+    click(".lb .play");
+    expect(root.querySelector(".back")?.getAttribute("label")).toBe("Retour");
+  });
+
+  it("updates profile formatting in the open viewer without restarting playback", async () => {
+    const { root, click, hass } = await mount();
+    const locale = { ...hass.locale, language: "en-US", time_zone: "server", time_format: "12" };
+    const config = { time_zone: "America/New_York" };
+    card.hass = { ...hass, locale, config };
+    click("#play");
+    const dialog = root.querySelector<AdaptiveDialog>("ha-adaptive-dialog")!;
+    const player = root.querySelector("ha-hls-player");
+    expect(dialog.headerSubtitle).toContain("31/12/1969 7:05 PM");
+    card.hass = { ...hass, config, locale: { ...locale, time_format: "24", date_format: "YMD" } };
+    expect(dialog.headerSubtitle).toContain("1969/12/31 19:05");
+    expect(root.querySelector(".cap")?.textContent).toContain("1969/12/31 19:05");
+    expect(root.querySelector("ha-hls-player")).toBe(player);
+  });
+
+  it.each([
+    ["2026-03-29T12:00Z", "2026-03-28T23:00Z", "2026-03-29T22:00Z"],
+    ["2026-10-25T12:00Z", "2026-10-24T22:00Z", "2026-10-25T23:00Z"],
+  ])("rolls Today over at HA server midnight across DST on %s", async (now, start, next) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(now));
+    const { hass } = await mount({ period: "today", refresh: 100000 });
+    card.hass = { ...hass, locale: { ...hass.locale, time_zone: "server" }, config: { time_zone: "Europe/Berlin" } };
+    expect(hass.callWS).toHaveBeenLastCalledWith(expect.objectContaining({ after: Date.parse(start) / 1000 }));
+    hass.callWS.mockClear();
+    await vi.advanceTimersByTimeAsync(Date.parse(next) - Date.now() - 1);
+    expect(hass.callWS).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(5001);
+    expect(hass.callWS).toHaveBeenLastCalledWith(expect.objectContaining({ after: Date.parse(next) / 1000 }));
+  });
+
+  it("inherits theme typography and leaves neutral buttons to HA during a theme switch", async () => {
+    const { root, click, hass } = await mount();
+    const style = root.querySelector("style")!.textContent;
+    expect(style).toContain("var(--ha-font-size-m");
+    expect(style).toContain("var(--ha-font-weight-medium");
+    expect(root.querySelector(".chip.all")?.hasAttribute("style")).toBe(false);
+    click("#play");
+    const player = root.querySelector("ha-hls-player");
+    for (const darkMode of [true, false]) {
+      card.hass = { ...hass, themes: { darkMode } };
+      expect(root.querySelector("ha-hls-player")).toBe(player);
+    }
+  });
+
+  it("uses native HA toggle buttons with one selected filter and a keyboard-accessible thumbnail", async () => {
+    const { root, click, snapshot } = await mount();
+    expect(root.querySelectorAll("ha-button.chip")).toHaveLength(3);
+    expect(root.querySelector('.chip[aria-pressed="true"]')?.getAttribute("data-co")).toBe("");
+    click('.chip[data-co="dhl"]');
+    expect(root.querySelectorAll('.chip[aria-pressed="true"]')).toHaveLength(1);
+    expect(root.querySelector('.chip[data-co="dhl"] ha-icon')?.getAttribute("slot")).toBe("start");
+    expect(root.querySelectorAll(".thumbs button")).toHaveLength(2);
+    click('.thumbs button[data-i="1"]');
+    expect(snapshot(".stage")).toContain("/first/");
+    expect(root.querySelector('.thumbs button[aria-pressed="true"]')?.getAttribute("data-i")).toBe("1");
+    click('.chip[data-co="dhl"]');
+    expect(root.querySelectorAll(".thumbs button")).toHaveLength(3);
+  });
+
+  it("keeps the active time and its pressed state in sync for timeline navigation", async () => {
+    const { root, click } = await mount({ view: "timeline" });
+    expect(root.querySelectorAll("ha-button.pill")).toHaveLength(3);
+    click(".stage .next");
+    expect(root.querySelectorAll('.pill[aria-pressed="true"]')).toHaveLength(1);
+    expect(root.querySelector('.pill[aria-pressed="true"]')?.getAttribute("data-i")).toBe("1");
+  });
+
+  it("falls back to the Frigate thumbnail only once on each surface", async () => {
+    const { root, click } = await mount();
+    click("#fs");
+    for (const selector of [".stage img", ".thumbs img", ".lb img"]) {
+      const image = root.querySelector<HTMLImageElement>(selector)!;
+      image.dispatchEvent(new Event("error"));
+      expect(image.src).toContain("/latest/thumbnail.jpg");
+      expect(image.hasAttribute("data-fallback")).toBe(false);
+      expect(image.hasAttribute("onerror")).toBe(false);
+    }
+  });
+
+  it("presents event failures as a native HA alert and clears it on recovery", async () => {
+    vi.useFakeTimers();
+    const { root, hass } = await mount({ refresh: 2 });
+    hass.callWS.mockRejectedValueOnce(new Error("Cannot fetch <events>"));
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(root.querySelector('ha-alert[alert-type="error"]')?.textContent).toBe("Cannot fetch <events>");
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(root.querySelector("ha-alert")).toBeNull();
+    expect(root.querySelector(".stage img")).not.toBeNull();
+  });
+
   it("uses HA buttons and icons for every floating control on both snapshots", async () => {
     const { root, click } = await mount();
     click("#fs");
@@ -384,7 +494,10 @@ describe("Shared event navigation", () => {
     expect(dialog.mode).toBe(mode);
     expect(dialog.open).toBe(true);
     expect(dialog.width).toBe("large");
-    expect(dialog.style.getPropertyValue("--dialog-content-padding")).toBe(mode === "bottom-sheet" ? "0" : "");
+    expect(dialog.flexContent).toBe(mode === "bottom-sheet");
+    const styles = root.querySelector("style")!.textContent!;
+    expect(styles).toContain("--ha-bottom-sheet-height:calc(100dvh - max(var(--safe-area-inset-top,0px),48px))");
+    expect(styles).toContain("--ha-bottom-sheet-max-height:var(--ha-bottom-sheet-height)");
     expect(root.querySelector("dialog, .lbclose")).toBeNull();
     const title = dialog.headerTitle;
     click(".lb .next");

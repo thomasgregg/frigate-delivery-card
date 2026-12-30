@@ -34,7 +34,7 @@ export const de = {
   otherCategory: "Sonstige",
   periodHours: "Gleitendes Zeitfenster (letzte N Stunden)",
   periodLabel: "Zeitraum",
-  periodToday: "Heute (seit Mitternacht, Ortszeit)",
+  periodToday: "Heute (seit Mitternacht in der Zeitzone deines Profils)",
   personCategory: "Person",
   personsLabel: "PERSON: alle Personenereignisse anzeigen",
   playClip: "Clip abspielen",
