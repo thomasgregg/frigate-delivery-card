@@ -21,7 +21,7 @@ import {
   resolveLocale,
 } from "./localize";
 
-const FDC_VERSION = "1.30.0-beta.5";
+const FDC_VERSION = "1.30.0-beta.6";
 
 /** Brand colors for well-known delivery sub_labels (bg / fg). */
 const FDC_COLORS = {
@@ -946,7 +946,7 @@ class FrigateDeliveryCard extends HTMLElement {
         aspect-ratio:16/9;background:var(--secondary-background-color);cursor:pointer}
       .stage img{width:100%;height:100%;object-fit:cover;display:block}
       .stage video,.lb video{width:100%;height:100%;object-fit:${this._cfg.fit_mode};background:#000;display:block;cursor:default}
-      video + ha-spinner{position:absolute;inset:0;margin:auto;width:fit-content;height:fit-content;pointer-events:none}
+      video + ha-spinner{position:absolute;inset:0;margin:auto;pointer-events:none}
       .cap{position:absolute;z-index:1;inset-inline:0;bottom:0;min-width:0;padding:clamp(16px,4cqi,20px) clamp(10px,3cqi,14px) clamp(7px,2cqi,10px);color:#fff;font-size:clamp(12px,3.2cqi,14px);font-weight:500;
         background:linear-gradient(transparent,rgba(0,0,0,.72));display:flex;gap:8px;justify-content:space-between;align-items:baseline;pointer-events:none}
       .cap>span:last-child{min-width:0;max-width:58%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:end}
