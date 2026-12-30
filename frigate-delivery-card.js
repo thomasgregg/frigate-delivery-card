@@ -812,10 +812,9 @@ class FrigateDeliveryCard extends HTMLElement {
     video.load();
   }
   _mediaButton(action, icon, className = "") {
-    const button = document.createElement("button");
-    button.className = className ? `playbtn ${className}` : "playbtn";
-    button.title = this._t(action);
-    button.setAttribute("aria-label", button.title);
+    const button = document.createElement("ha-icon-button");
+    button.className = className;
+    button.setAttribute("label", this._t(action));
     const glyph = document.createElement("ha-icon");
     glyph.setAttribute("icon", `mdi:${icon}`);
     glyph.setAttribute("aria-hidden", "true");
@@ -825,7 +824,7 @@ class FrigateDeliveryCard extends HTMLElement {
   _addPlayback(container, ev) {
     if (!this._cfg.clips) return;
     const inline = container.id === "stage";
-    const play = this._mediaButton("playClip", "play", inline ? "" : "lbplay");
+    const play = this._mediaButton("playClip", "play", inline ? "playbtn" : "playbtn lbplay");
     if (inline) play.id = "play";
     container.appendChild(play);
     play.onclick = (event) => {
@@ -841,9 +840,7 @@ class FrigateDeliveryCard extends HTMLElement {
       if (inline) {
         this._playing = true;
         video.id = "clipvid";
-        const back = document.createElement("ha-icon-button");
-        back.label = this._t("backToImage");
-        back.innerHTML = '<ha-icon icon="mdi:close" aria-hidden="true"></ha-icon>';
+        const back = this._mediaButton("backToImage", "close");
         back.id = "play";
         back.onclick = (e) => {
           e.stopPropagation();
@@ -973,10 +970,9 @@ class FrigateDeliveryCard extends HTMLElement {
         background:rgba(0,0,0,.45);color:#fff;border:0;font-size:clamp(18px,5cqi,22px);cursor:pointer;display:flex;align-items:center;justify-content:center;touch-action:manipulation}
       .nav:hover{background:rgba(0,0,0,.7)}
       .prev{inset-inline-start:clamp(6px,2cqi,8px)}.next{inset-inline-end:clamp(6px,2cqi,8px)}
-      .playbtn{position:absolute;z-index:2;inset-inline-end:clamp(7px,2.5cqi,10px);top:clamp(7px,2.5cqi,10px);width:clamp(36px,9cqi,40px);height:clamp(36px,9cqi,40px);border-radius:50%;
-        background:rgba(0,0,0,.5);color:#fff;border:0;cursor:pointer;padding:0;line-height:0;
-        display:flex;align-items:center;justify-content:center;transition:background .15s ease;touch-action:manipulation}
-      .playbtn:hover{background:rgba(0,0,0,.78)}
+      .playbtn{position:absolute;z-index:2;inset-inline-end:clamp(7px,2.5cqi,10px);top:clamp(7px,2.5cqi,10px);
+        --ha-icon-button-background:rgba(0,0,0,.5);--ha-icon-button-border-radius:50%;color:#fff}
+      .stage .playbtn{--ha-icon-button-size:clamp(36px,9cqi,40px)}
       .playbtn.fs{inset-inline-end:clamp(50px,12cqi,58px)}
       .thumbs{display:flex;min-width:0;gap:clamp(5px,1.6cqi,8px);overflow-x:auto;padding:0 clamp(8px,2.4cqi,12px) clamp(8px,2.4cqi,12px)}
       .thumbs img{width:clamp(72px,22cqi,96px);height:clamp(40px,12.4cqi,54px);object-fit:cover;border-radius:clamp(6px,1.8cqi,8px);cursor:pointer;opacity:.65;flex:none;
@@ -990,20 +986,13 @@ class FrigateDeliveryCard extends HTMLElement {
       ha-card.fixed-height .tl,ha-card.fixed-height .thumbs{overflow-x:auto;overflow-y:hidden;overscroll-behavior-inline:contain}
       ha-card.fixed-height .stage{flex:1 1 auto;min-height:96px;aspect-ratio:auto}
       ha-card.fixed-height .empty{display:flex;flex:1 1 auto;min-height:0;align-items:center;justify-content:center;overflow:auto}
-      dialog{width:100%;height:100%;max-width:none;max-height:none;padding:0;border:0}
-      .lb{position:relative;height:100%;background:#000;display:flex;align-items:center;justify-content:center;cursor:zoom-out;
-        --top:max(var(--safe-area-inset-top,0px),env(safe-area-inset-top,0px));
-        --side:max(var(--safe-area-inset-left,0px),var(--safe-area-inset-right,0px),env(safe-area-inset-left,0px),env(safe-area-inset-right,0px))}
+      dialog{width:100%;height:100%;max-width:none;max-height:none;background:#000;border:0;
+        padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+      .lb{position:relative;height:100%;min-height:0;background:#000;display:flex;flex-direction:column;align-items:center;justify-content:center;cursor:zoom-out}
       .lb img{width:100%;height:100%;object-fit:contain}
-      .lb .lbplay{inset:0;margin:auto;width:48px;height:48px}
-      .lb .lbclose{top:calc(var(--top) + 8px);inset-inline-end:calc(var(--side) + 8px)}
-      .lb .prev{inset-inline-start:calc(var(--side) + 8px)}
-      .lb .next{inset-inline-end:calc(var(--side) + 8px)}
-      @media (pointer:coarse){
-        .lb:has(video){padding:var(--top) var(--side) max(var(--safe-area-inset-bottom,0px),env(safe-area-inset-bottom,0px))}
-        @media (orientation:portrait){.lb:has(video){padding-top:calc(var(--top) + 56px)}}
-        @media (orientation:landscape){.lb:has(video){padding-inline-end:calc(var(--side) + 56px)}}
-      }
+      .lb img,.lb video{min-height:0}
+      .lb .lbplay{inset:auto}
+      .lb:not(:fullscreen) .lbclose{position:static;order:-1;align-self:flex-end;flex:none}
     </style><ha-card><div id="body"></div></ha-card>`;
     r.host.addEventListener("mouseenter", () => this._hover = true);
     r.host.addEventListener("mouseleave", () => this._hover = false);
@@ -1056,7 +1045,7 @@ class FrigateDeliveryCard extends HTMLElement {
       const frame = b.querySelector("#stage");
       this._addNavigation(frame, list.length);
       this._addPlayback(frame, ev);
-      const fullscreen = this._mediaButton("fullscreen", "fullscreen", "fs");
+      const fullscreen = this._mediaButton("fullscreen", "fullscreen", "playbtn fs");
       fullscreen.id = "fs";
       frame.appendChild(fullscreen);
       fullscreen.onclick = frame.querySelector("img").onclick = (event) => {
@@ -1082,25 +1071,33 @@ class FrigateDeliveryCard extends HTMLElement {
     const dialog = d.parentElement;
     dialog.onclose = null;
     this._releaseVideo(d.querySelector("video"));
-    dialog.close();
+    dialog.close?.();
     dialog.remove();
     if (this.isConnected) this._startShow();
   }
   async _lightbox(ev, count) {
     if (this.shadowRoot.querySelector(".lb")) return;
     this._stopShow();
-    const dialog = document.createElement("dialog");
-    dialog.setAttribute("aria-label", this._t("fullscreen"));
+    const useHa = !document.fullscreenEnabled && !document.webkitFullscreenEnabled && customElements.get("ha-dialog");
+    const dialog = document.createElement(useHa ? "ha-dialog" : "dialog");
     const d = document.createElement("div");
     d.className = "lb";
-    dialog.onclose = () => this._closeLightbox(d);
     d.onclick = (e) => {
       e.stopPropagation();
       this._closeLightbox(d);
     };
-    this._renderLightbox(d, ev, count);
     dialog.appendChild(d);
+    this._renderLightbox(d, ev, count);
     this.shadowRoot.appendChild(dialog);
+    if (useHa) {
+      dialog.flexContent = true;
+      dialog.addEventListener("closed", () => this._closeLightbox(d), { once: true });
+      dialog.dispatchEvent(new CustomEvent("dialog-set-fullscreen", { detail: true }));
+      dialog.open = true;
+      return;
+    }
+    dialog.setAttribute("aria-label", this._t("fullscreen"));
+    dialog.onclose = () => this._closeLightbox(d);
     dialog.showModal();
     const onChange = (event) => {
       if (event.target === d && d.isConnected && !this.shadowRoot.fullscreenElement && !document.webkitFullscreenElement) {
@@ -1122,7 +1119,11 @@ class FrigateDeliveryCard extends HTMLElement {
     d.innerHTML = this._snapshot(ev);
     this._addNavigation(d, count);
     this._addPlayback(d, ev);
-    d.appendChild(this._mediaButton("close", "close", "lbclose"));
+    if (d.parentElement.localName === "ha-dialog") {
+      d.parentElement.headerTitle = this._companyLabel(ev.co) + " · " + this._when(ev.t);
+    } else {
+      d.appendChild(this._mediaButton("close", "close", "playbtn lbclose"));
+    }
   }
 }
 customElements.define("frigate-delivery-card", FrigateDeliveryCard);

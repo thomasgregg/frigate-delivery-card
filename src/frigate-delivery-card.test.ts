@@ -58,8 +58,8 @@ describe("Frigate Delivery Card localization", () => {
       ],
     });
     expect(card.shadowRoot?.querySelector(".thumbs")).not.toBeNull();
-    expect(card.shadowRoot?.querySelector("#play")?.getAttribute("title")).toBe("Play clip");
-    expect(card.shadowRoot?.querySelector("#fs")?.getAttribute("title")).toBe("Fullscreen");
+    expect(card.shadowRoot?.querySelector("#play")?.getAttribute("label")).toBe("Play clip");
+    expect(card.shadowRoot?.querySelector("#fs")?.getAttribute("label")).toBe("Fullscreen");
     expect(card.shadowRoot?.querySelector(".chip.all")?.textContent).toContain("All (1)");
 
     (card.shadowRoot?.querySelector("#play") as HTMLButtonElement).click();
@@ -93,8 +93,8 @@ describe("Frigate Delivery Card localization", () => {
     card.hass = makeHass("de-AT");
 
     await vi.waitFor(() => expect(card.shadowRoot?.querySelector(".chip.all")?.textContent).toContain("Alle (1)"));
-    expect(card.shadowRoot?.querySelector("#play")?.getAttribute("title")).toBe("Clip abspielen");
-    expect(card.shadowRoot?.querySelector("#fs")?.getAttribute("aria-label")).toBe("Vollbild");
+    expect(card.shadowRoot?.querySelector("#play")?.getAttribute("label")).toBe("Clip abspielen");
+    expect(card.shadowRoot?.querySelector("#fs")?.getAttribute("label")).toBe("Vollbild");
   });
 
   it("localizes the graphical editor without changing stored values", () => {
@@ -346,21 +346,46 @@ describe("Shared event navigation", () => {
     const { root, click, snapshot } = await mount({ view, grid_options: { rows: 4 } });
     click("#play");
     const strip = root.querySelector(view === "reel" ? ".thumbs" : ".tl")!;
-    const back = root.querySelector<HTMLElement & { label: string }>("ha-icon-button#play")!;
+    const back = root.querySelector("ha-icon-button#play")!;
     expect(back.parentElement).toBe(strip.parentElement);
-    expect(back.label).toBe("Zurück zum Bild");
+    expect(back.getAttribute("label")).toBe("Zurück zum Bild");
     expect(root.querySelector(".stage")!.children).toHaveLength(1);
     expect(root.querySelector(".stage > video[controls]")).not.toBeNull();
     click("ha-icon-button#play");
     expect(snapshot(".stage")).toContain("/latest/");
-    expect(root.querySelector("ha-icon-button#play")).toBeNull();
+    expect(root.querySelector(".events ha-icon-button")).toBeNull();
+  });
+
+  it("uses HA's own fullscreen dialog and close action when element fullscreen is unavailable", async () => {
+    const { root, click, snapshot } = await mount();
+    const get = customElements.get.bind(customElements);
+    vi.spyOn(customElements, "get").mockImplementation((name) =>
+      name === "ha-dialog" ? class extends HTMLElement {} : get(name)
+    );
+    const fullscreen = vi.fn();
+    root.addEventListener("dialog-set-fullscreen", fullscreen, true);
+    click("#fs");
+    const dialog = root.querySelector("ha-dialog") as HTMLElement & { open: boolean; headerTitle: string };
+    expect(dialog.open).toBe(true);
+    expect(fullscreen.mock.calls[0][0].detail).toBe(true);
+    expect(dialog.querySelector(".lbclose")).toBeNull();
+    const title = dialog.headerTitle;
+    click(".lb .next");
+    expect(dialog.headerTitle).not.toBe(title);
+    click(".lbplay");
+    const video = dialog.querySelector("video")!;
+    expect(video.controls).toBe(true);
+    dialog.dispatchEvent(new Event("closed"));
+    expect(video.hasAttribute("src")).toBe(false);
+    expect(root.querySelector(".lb")).toBeNull();
+    expect(snapshot(".stage")).toContain("/middle/");
   });
 
   it("plays from the enlarged snapshot without first starting a clip on the card", async () => {
     const { root, click } = await mount();
     click(".stage img");
     click(".lb .next");
-    expect(root.querySelector("dialog[open] .lbplay")?.getAttribute("aria-label")).toBe("Clip abspielen");
+    expect(root.querySelector("dialog[open] .lbplay")?.getAttribute("label")).toBe("Clip abspielen");
     click(".lbplay");
     expect(root.querySelector<HTMLVideoElement>("dialog video")?.src).toContain("/middle/clip.mp4");
     expect(root.querySelector(".stage video")).toBeNull();
