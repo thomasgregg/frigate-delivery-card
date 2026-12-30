@@ -5,7 +5,7 @@
  * A lightweight Lovelace card that shows Frigate event snapshots filtered by
  * sub_label (e.g. delivery companies recognized by a Frigate+ model), with an
  * auto-advancing slideshow, thumbnail strip, per-company filter chips, an
- * event list view and a fullscreen lightbox.
+ * event list view and an adaptive Home Assistant media viewer.
  *
  * Data source: the official Frigate Home Assistant integration websocket API
  * (frigate/events/get) — no files on disk, no shell commands, no polling of
@@ -21,7 +21,7 @@ import {
   resolveLocale,
 } from "./localize";
 
-const FDC_VERSION = "1.30.0-beta.8";
+const FDC_VERSION = "1.30.0-beta.9";
 
 /** Brand colors for well-known delivery sub_labels (bg / fg). */
 const FDC_COLORS = {
@@ -393,9 +393,7 @@ class FrigateDeliveryCard extends HTMLElement {
       this._idx = 0;
       this._filter = null;
       this._hover = false;
-      this._stopClip();
-      const lightbox = this.shadowRoot?.querySelector(".lb");
-      if (lightbox) this._closeLightbox(lightbox);
+      this._closeViewer();
     }
 
     // A numeric Sections row count is an explicit height constraint. Remove a
@@ -472,10 +470,8 @@ class FrigateDeliveryCard extends HTMLElement {
   disconnectedCallback() {
     if (this._poll) clearInterval(this._poll);
     if (this._mid) clearTimeout(this._mid);
-    this._stopClip();
     this._stopShow();
-    const lightbox = this.shadowRoot?.querySelector(".lb");
-    if (lightbox) this._closeLightbox(lightbox);
+    this._closeViewer();
     this._poll = null;
     this._mid = null;
     this._booted = false;
@@ -591,7 +587,7 @@ class FrigateDeliveryCard extends HTMLElement {
     const s = Number(this._cfg.slideshow);
     if (s > 0)
       this._show = setInterval(() => {
-        if (!this._hover && !this._playing && this._list().length > 1) {
+        if (!this._hover && !this.shadowRoot.activeElement?.matches("ha-icon-button:focus-visible") && this._list().length > 1) {
           this._goTo(this._idx + 1);
         }
       }, s * 1000);
@@ -675,6 +671,7 @@ class FrigateDeliveryCard extends HTMLElement {
       const evs = raw
         .map((e) => ({
           id: e.id,
+          hasClip: e.has_clip !== false && e.has_clip !== 0,
           camera: e.camera || (c.cameras ? (c.cameras.length === 1 ? c.cameras[0] : null) : c.camera),
           co: e.__person
             ? "person"
@@ -708,28 +705,77 @@ class FrigateDeliveryCard extends HTMLElement {
     const count = this._list().length;
     if (!count) return;
     this._idx = (index + count) % count;
-    this._stopClip();
     this._render();
   }
 
-  _addNavigation(container, count) {
-    if (count < 2) return;
-    for (const [direction, key, arrow, step] of [
-      ["prev", "previousEvent", "‹", -1],
-      ["next", "nextEvent", "›", 1],
-    ]) {
-      const button = document.createElement("button");
-      if (container.id === "stage") button.id = direction;
-      button.className = `nav ${direction}`;
-      button.title = this._t(key);
-      button.setAttribute("aria-label", button.title);
-      button.textContent = arrow;
-      button.onclick = (e) => {
-        e.stopPropagation();
-        this._goTo(this._idx + step);
-      };
-      container.appendChild(button);
+  _mediaButton(action, icon, className, handler) {
+    const button = document.createElement("ha-icon-button");
+    button.className = className;
+    button.setAttribute("label", this._t(action));
+    const glyph = document.createElement("ha-icon");
+    glyph.setAttribute("icon", `mdi:${icon}`);
+    glyph.setAttribute("aria-hidden", "true");
+    button.appendChild(glyph);
+    button.onclick = (event) => {
+      event.stopPropagation();
+      handler();
+    };
+    return button;
+  }
+
+  _syncNavigation(frame, count) {
+    // When space is tight the same arrows use the native dialog header slot.
+    const header = frame.classList.contains("compact");
+    const target = header ? this._viewer : frame;
+    const container = frame.id === "stage" ? frame : this._viewer;
+    const arrows = container.querySelectorAll(".nav");
+    if (count < 2 || arrows[0]?.parentElement !== target) {
+      arrows.forEach((button) => button.remove());
     }
+    if (count < 2) return;
+    for (const [direction, key, icon, step] of [
+      ["prev", "previousEvent", "chevron-left", -1],
+      ["next", "nextEvent", "chevron-right", 1],
+    ]) {
+      const existing = target.querySelector("." + direction);
+      if (existing) {
+        existing.setAttribute("label", this._t(key));
+        continue;
+      }
+      const button = this._mediaButton(key, icon, "nav " + direction, () => {
+        const focused = this.shadowRoot.activeElement === button;
+        const scope = this._viewer || this.shadowRoot;
+        this._goTo(this._idx + step);
+        if (focused) scope.querySelector("." + direction)?.focus({ preventScroll: true });
+      });
+      if (header) button.slot = "headerActionItems";
+      target.insertBefore(button, target.querySelector(".back"));
+    }
+  }
+
+  _snapshotControls(frame, ev, count) {
+    const card = frame.id === "stage";
+    const image = frame.querySelector("img");
+    const actions = document.createElement("div");
+    actions.className = "actions";
+    this._syncNavigation(frame, count);
+    if (card) {
+      const open = () => this._openViewer(ev);
+      image.onclick = open;
+      const enlarge = this._mediaButton("enlarge", "fullscreen", "fs", open);
+      enlarge.id = "fs";
+      actions.appendChild(enlarge);
+    }
+    if (this._cfg.clips && ev.camera && ev.hasClip) {
+      const play = this._mediaButton("playClip", "play", "play", () => {
+        const poster = image.currentSrc || image.src;
+        if (card) this._openViewer(ev, poster);
+        else this._renderViewer(ev, count, poster);
+      });
+      if (card) play.id = "play";
+      actions.appendChild(play);
+    }
+    if (actions.childElementCount) frame.appendChild(actions);
   }
 
   _img(id) {
@@ -741,66 +787,28 @@ class FrigateDeliveryCard extends HTMLElement {
     return `/api/frigate/notifications/${id}/thumbnail.jpg`;
   }
 
-  _stopClip() {
-    this.shadowRoot?.querySelector(".stage ha-hls-player")?.remove();
-    this._playing = false;
+  // HA lazy-loads the adaptive dialog and HLS player with its camera controls.
+  async _loadCameraControl(tag, owner) {
+    const helpers = await window.loadCardHelpers();
+    if (!owner.isConnected) return;
+    helpers.importMoreInfoControl("camera");
+    await customElements.whenDefined("more-info-camera");
+    if (!customElements.get(tag)) throw new Error(`Missing ${tag}`);
   }
 
-  _mediaButton(action, icon, className = "") {
-    const button = document.createElement("ha-icon-button");
-    button.className = className;
-    button.setAttribute("label", this._t(action));
-    const glyph = document.createElement("ha-icon");
-    glyph.setAttribute("icon", `mdi:${icon}`);
-    glyph.setAttribute("aria-hidden", "true");
-    button.appendChild(glyph);
-    return button;
-  }
-
-  _addPlayback(container, ev) {
-    if (!this._cfg.clips || !ev.camera) return;
-    const inline = container.id === "stage";
-    const play = this._mediaButton("playClip", "play", inline ? "playbtn" : "playbtn lbplay");
-    if (inline) play.id = "play";
-    container.appendChild(play);
-    play.onclick = (event) => {
-      event.stopPropagation();
-      const image = container.querySelector("img");
-      if (!image) return;
-      const player = document.createElement("ha-hls-player");
-      player.posterUrl = image.currentSrc || image.src;
-      player.fitMode = this._cfg.fit_mode;
-      player.onclick = (e) => e.stopPropagation();
-      if (inline) {
-        this._playing = true;
-        // WebKit puts volume and fullscreen controls in the video's top corners.
-        const back = this._mediaButton("backToImage", "close");
-        back.id = "play";
-        back.onclick = (e) => {
-          e.stopPropagation();
-          this._stopClip();
-          this._render();
-        };
-        this.shadowRoot.querySelector(".events").appendChild(back);
-      }
-      play.remove();
-      container.querySelectorAll(".nav, .cap, .fs").forEach((el) => el.remove());
-      image.replaceWith(player);
-      this._loadClip(player, ev);
-    };
+  _mediaError(key) {
+    const alert = document.createElement("ha-alert");
+    alert.setAttribute("alert-type", "error");
+    alert.textContent = this._t(key);
+    return alert;
   }
 
   async _loadClip(player, ev) {
     try {
-      // HA registers its HLS player with the camera controls on a fresh dashboard.
       if (!customElements.get("ha-hls-player")) {
-        const helpers = await window.loadCardHelpers();
+        await this._loadCameraControl("ha-hls-player", player);
         if (!player.isConnected) return;
-        helpers.importMoreInfoControl("camera");
-        await customElements.whenDefined("more-info-camera");
-        if (!customElements.get("ha-hls-player")) throw new Error("Missing HA player");
       }
-      if (!player.isConnected) return;
       const media = await this._hass.callWS({
         type: "media_source/resolve_media",
         media_content_id: `media-source://frigate/${this._cfg.instance_id}/event/clips/${ev.camera}/${ev.id}`,
@@ -816,10 +824,7 @@ class FrigateDeliveryCard extends HTMLElement {
       player.url = media.url;
     } catch {
       if (!player.isConnected) return;
-      const alert = document.createElement("ha-alert");
-      alert.setAttribute("alert-type", "error");
-      alert.textContent = this._t("clipUnavailable");
-      player.replaceWith(alert);
+      player.replaceWith(this._mediaError("clipUnavailable"));
     }
   }
 
@@ -890,9 +895,7 @@ class FrigateDeliveryCard extends HTMLElement {
       .chip.all.on{background:var(--primary-color);color:var(--text-primary-color,#fff);border-color:var(--primary-color)}
       .badge{min-width:0;max-width:48%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-transform:uppercase;letter-spacing:.8px;font-weight:700;font-size:clamp(11px,2.7cqi,12px);
         border-radius:12px;padding:2px clamp(7px,2.2cqi,10px);border:1px solid transparent;flex:none}
-      .events{display:flex;align-items:center;flex:none}
-      .events>div{flex:1}
-      .events ha-icon-button{--ha-icon-button-size:var(--ha-space-10,40px);flex:none}
+      .tl,.thumbs{flex:none}
       .tl{display:flex;gap:clamp(4px,1.2cqi,6px);padding:clamp(7px,2cqi,10px) clamp(8px,2.4cqi,12px) 0;overflow-x:auto;min-width:0;
         scrollbar-width:none;-ms-overflow-style:none}
       .tl::-webkit-scrollbar{display:none}
@@ -902,19 +905,29 @@ class FrigateDeliveryCard extends HTMLElement {
       .stage{position:relative;min-width:0;margin:clamp(7px,2cqi,10px) clamp(8px,2.4cqi,12px);border-radius:var(--ha-card-border-radius,12px);overflow:hidden;
         aspect-ratio:16/9;background:var(--secondary-background-color);cursor:pointer}
       .stage img{width:100%;height:100%;object-fit:cover;display:block}
-      ha-hls-player{width:100%;height:100%;--video-max-height:100%;background:#000;cursor:default}
       .cap{position:absolute;z-index:1;inset-inline:0;bottom:0;min-width:0;padding:clamp(16px,4cqi,20px) clamp(10px,3cqi,14px) clamp(7px,2cqi,10px);color:#fff;font-size:clamp(12px,3.2cqi,14px);font-weight:500;
         background:linear-gradient(transparent,rgba(0,0,0,.72));display:flex;gap:8px;justify-content:space-between;align-items:baseline;pointer-events:none}
       .cap>span:last-child{min-width:0;max-width:58%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:end}
       .cap .badge{font-size:clamp(11px,2.8cqi,12px)}
-      .nav{position:absolute;z-index:2;top:50%;transform:translateY(-50%);width:clamp(34px,9cqi,40px);height:clamp(34px,9cqi,40px);border-radius:50%;
-        background:rgba(0,0,0,.45);color:#fff;border:0;font-size:clamp(18px,5cqi,22px);cursor:pointer;display:flex;align-items:center;justify-content:center;touch-action:manipulation}
-      .nav:hover{background:rgba(0,0,0,.7)}
-      .prev{inset-inline-start:clamp(6px,2cqi,8px)}.next{inset-inline-end:clamp(6px,2cqi,8px)}
-      .playbtn{position:absolute;z-index:2;inset-inline-end:clamp(7px,2.5cqi,10px);top:clamp(7px,2.5cqi,10px);
-        --ha-icon-button-background:rgba(0,0,0,.5);--ha-icon-button-border-radius:50%;color:#fff}
-      .stage .playbtn{--ha-icon-button-size:clamp(36px,9cqi,40px)}
-      .playbtn.fs{inset-inline-end:clamp(50px,12cqi,58px)}
+      .stage,.lb{container-type:size;--edge:var(--ha-space-2,8px)}
+      .actions,:is(.stage,.lb) .nav{position:absolute;z-index:2}
+      .actions{display:flex;gap:var(--ha-space-1,4px);top:var(--edge);inset-inline-end:var(--edge)}
+      :is(.stage,.lb) .nav{top:50%;transform:translateY(-50%)}
+      .prev{inset-inline-start:var(--edge)}
+      .next{inset-inline-end:var(--edge)}
+      :is(.stage,.lb) ha-icon-button{--ha-icon-button-background:rgba(0,0,0,.5);--ha-icon-button-border-radius:50%;color:white}
+      :host(:dir(rtl)) .nav ha-icon{transform:scaleX(-1)}
+      @media (hover:hover) and (pointer:fine){
+        :is(.stage,.lb):not(:hover,:focus-within) :is(.actions,.nav){opacity:0}
+      }
+      @container (height < 168px){
+        .actions{inset-inline:0;margin-inline:auto;width:max-content}
+      }
+      /* At half-card widths the four native buttons share a single row. */
+      @container (width < 212px){
+        .stage :is(.nav,.actions){--edge:var(--ha-space-1,4px)}
+        .stage ha-icon-button{--ha-icon-button-size:var(--ha-space-8,32px);--ha-icon-button-padding-inline:0}
+      }
       .thumbs{display:flex;min-width:0;gap:clamp(5px,1.6cqi,8px);overflow-x:auto;padding:0 clamp(8px,2.4cqi,12px) clamp(8px,2.4cqi,12px)}
       .thumbs img{width:clamp(72px,22cqi,96px);height:clamp(40px,12.4cqi,54px);object-fit:cover;border-radius:clamp(6px,1.8cqi,8px);cursor:pointer;opacity:.65;flex:none;
         border:2px solid transparent}
@@ -927,15 +940,10 @@ class FrigateDeliveryCard extends HTMLElement {
       ha-card.fixed-height .tl,ha-card.fixed-height .thumbs{overflow-x:auto;overflow-y:hidden;overscroll-behavior-inline:contain}
       ha-card.fixed-height .stage{flex:1 1 auto;min-height:96px;aspect-ratio:auto}
       ha-card.fixed-height .empty{display:flex;flex:1 1 auto;min-height:0;align-items:center;justify-content:center;overflow:auto}
-      dialog{width:100%;height:100%;max-width:none;max-height:none;background:#000;border:0;
-        padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
-      ha-adaptive-dialog{--dialog-content-padding:0;--ha-bottom-sheet-height:100dvh;--ha-bottom-sheet-max-height:var(--ha-bottom-sheet-height)}
-      ha-adaptive-dialog .lb{flex:1}
-      .lb{position:relative;height:100%;min-height:0;background:#000;display:flex;flex-direction:column;align-items:center;justify-content:center;cursor:zoom-out}
-      .lb img{width:100%;height:100%;object-fit:contain}
-      .lb img,.lb ha-hls-player{flex:1;min-height:0}
-      .lb .lbplay{inset:auto}
-      .lb:not(:fullscreen) .lbclose{position:static;order:-1;align-self:flex-end;flex:none}
+      .lb{position:relative;width:100%;aspect-ratio:16/9;max-height:calc(90dvh - 112px);background:#000;display:grid;grid-template:100% / 100%;place-items:center}
+      .lb img,ha-hls-player{width:100%;height:100%;min-height:0;min-width:0;object-fit:contain}
+      .lb ha-alert{margin-inline:var(--ha-space-14,56px)}
+      ha-card:has(+ ha-adaptive-dialog) .stage :is(.actions,.nav){visibility:hidden}
     </style><ha-card><div id="body"></div></ha-card>`;
     r.host.addEventListener("mouseenter", () => (this._hover = true));
     r.host.addEventListener("mouseleave", () => (this._hover = false));
@@ -945,14 +953,18 @@ class FrigateDeliveryCard extends HTMLElement {
 
   _render() {
     const b = this.shadowRoot && this.shadowRoot.getElementById("body");
-    if (!b || this._playing) return; // Keep inline playback intact during refreshes.
+    if (!b) return;
     const list = this._list();
     if (this._idx >= list.length) this._idx = 0;
-    const lightbox = this.shadowRoot.querySelector(".lb");
-    // Refresh the selection and available arrows without interrupting an open clip.
-    if (lightbox?.querySelector("img")) {
-      if (list.length) this._renderLightbox(lightbox, list[this._idx], list.length);
-      else this._closeLightbox(lightbox);
+    if (this._viewer) {
+      const ev = list[this._idx];
+      if (!ev) this._closeViewer();
+      else if (this._viewer.dataset.eventId !== ev.id || !this._viewer.querySelector("ha-hls-player,ha-alert")) {
+        this._renderViewer(ev, list.length);
+      } else {
+        this._updateViewerHeader(ev);
+        this._syncNavigation(this._viewer.querySelector(".lb"), list.length);
+      }
     }
     if (this._err) {
       b.innerHTML = `<div class="empty">${escapeHtml(this._err)}</div>`;
@@ -1010,18 +1022,9 @@ class FrigateDeliveryCard extends HTMLElement {
               )
               .join("")}</div>`
           : "";
-      const strip = `<div class="events">${tl || thumbs}</div>`;
-      b.innerHTML = chips + (tl ? strip + stage : stage + strip);
+      b.innerHTML = chips + tl + stage + thumbs;
       const frame = b.querySelector("#stage");
-      this._addNavigation(frame, list.length);
-      this._addPlayback(frame, ev);
-      const fullscreen = this._mediaButton("fullscreen", "fullscreen", "playbtn fs");
-      fullscreen.id = "fs";
-      frame.appendChild(fullscreen);
-      fullscreen.onclick = frame.querySelector("img").onclick = (event) => {
-        event.stopPropagation();
-        this._lightbox(ev, list.length);
-      };
+      this._snapshotControls(frame, ev, list.length);
       b.querySelectorAll(".thumbs img, .pill").forEach((el) => (el.onclick = () => this._goTo(Number(el.dataset.i))));
       const onPill = b.querySelector(".pill.on");
       if (onPill) onPill.scrollIntoView({ block: "nearest", inline: "nearest" });
@@ -1032,90 +1035,98 @@ class FrigateDeliveryCard extends HTMLElement {
           const co = el.dataset.co || null;
           this._filter = co === this._filter ? null : co; // tapping the active chip clears the filter
           this._idx = 0;
-          this._stopClip();
           this._render();
         })
     );
     this._scheduleResizeCheck();
   }
 
-  _closeLightbox(d) {
-    const dialog = d.parentElement;
-    dialog.onclose = null;
-    dialog.close?.();
-    // Removing the fullscreen element also exits its native fullscreen session.
-    dialog.remove();
+  _closeViewer() {
+    if (!this._viewer) return;
+    this._stopVideoResize();
+    this._viewer.remove();
+    this._viewer = null;
     if (this.isConnected) this._startShow();
   }
 
-  _viewerDialog() {
-    if (customElements.get("ha-adaptive-dialog")) {
-      // HA chooses its mode synchronously on connection, just as in More Info.
-      const dialog = document.createElement("ha-adaptive-dialog");
-      this.shadowRoot.appendChild(dialog);
-      if (dialog.mode === "bottom-sheet" || (!document.fullscreenEnabled && !document.webkitFullscreenEnabled)) {
-        dialog.flexContent = true;
-        dialog.width = "large";
-        return dialog;
+  async _openViewer(ev, poster) {
+    if (this._viewer) return;
+    const frame = this.shadowRoot.getElementById("stage");
+    if (!customElements.get("ha-adaptive-dialog")) {
+      try {
+        await this._loadCameraControl("ha-adaptive-dialog", frame);
+      } catch {
+        if (!frame.isConnected || this._viewer) return;
+        frame.parentElement.querySelector("ha-alert")?.remove();
+        frame.after(this._mediaError("viewerUnavailable"));
+        return;
       }
-      dialog.remove();
+      if (!frame.isConnected || this._viewer) return;
     }
-    return this.shadowRoot.appendChild(document.createElement("dialog"));
+    this._stopShow();
+    frame.parentElement.querySelector("ha-alert")?.remove();
+    const dialog = document.createElement("ha-adaptive-dialog");
+    dialog.width = "large";
+    dialog.addEventListener("closed", () => {
+      if (dialog === this._viewer) this._closeViewer();
+    });
+    this._viewer = dialog;
+    this.shadowRoot.appendChild(dialog);
+    // Keep the phone preview full-width. HA supplies the safe-area insets.
+    if (dialog.mode === "bottom-sheet") dialog.style.setProperty("--dialog-content-padding", "0");
+    this._renderViewer(ev, this._list().length, poster);
+    dialog.open = true;
   }
 
-  async _lightbox(ev, count) {
-    if (this.shadowRoot.querySelector(".lb")) return;
-    this._stopShow();
-    const dialog = this._viewerDialog();
-    const useHa = dialog.localName === "ha-adaptive-dialog";
-    const d = document.createElement("div");
-    d.className = "lb";
-    d.onclick = (e) => {
-      e.stopPropagation();
-      if (useHa) dialog.open = false;
-      else this._closeLightbox(d);
-    };
-    dialog.appendChild(d);
-    this._renderLightbox(d, ev, count);
-    if (useHa) {
-      dialog.addEventListener("closed", () => this._closeLightbox(d), { once: true });
-      dialog.open = true;
+  _updateViewerHeader(ev) {
+    this._viewer.querySelector(".back")?.setAttribute("label", this._t("backToImage"));
+    this._viewer.headerTitle = this._companyLabel(ev.co);
+    this._viewer.headerSubtitle = [ev.camera, this._when(ev.t)].filter(Boolean).join(" · ");
+  }
+
+  _stopVideoResize() {
+    this._videoResize?.disconnect();
+    this._videoResize = null;
+  }
+
+  _renderViewer(ev, count, poster) {
+    this._stopVideoResize();
+    const dialog = this._viewer;
+    dialog.dataset.eventId = ev.id;
+    this._updateViewerHeader(ev);
+    const frame = document.createElement("div");
+    frame.className = "lb";
+    dialog.replaceChildren(frame);
+    if (!poster) {
+      frame.innerHTML = this._snapshot(ev);
+      this._snapshotControls(frame, ev, count);
       return;
     }
-    dialog.setAttribute("aria-label", this._t("fullscreen"));
-    dialog.onclose = () => this._closeLightbox(d);
-    dialog.showModal();
 
-    // Only the content can enter fullscreen. Keep the dialog for focus and
-    // dismissal, including in app webviews that deny fullscreen requests.
-    const onChange = (event) => {
-      if (event.target === d && d.isConnected &&
-          !this.shadowRoot.fullscreenElement && !document.webkitFullscreenElement) {
-        this._closeLightbox(d);
-      }
-    };
-    try {
-      if (d.requestFullscreen) {
-        d.addEventListener("fullscreenchange", onChange);
-        await d.requestFullscreen();
-      } else if (d.webkitRequestFullscreen) {
-        d.addEventListener("webkitfullscreenchange", onChange);
-        d.webkitRequestFullscreen();
-      }
-    } catch {
-      // The modal already fills the available viewport.
+    const back = this._mediaButton("backToImage", "image-outline", "back", () => {
+      const list = this._list();
+      this._renderViewer(list[this._idx], list.length);
+    });
+    back.slot = "headerActionItems";
+    dialog.appendChild(back);
+    const player = document.createElement("ha-hls-player");
+    player.posterUrl = poster;
+    player.fitMode = this._cfg.fit_mode;
+    frame.appendChild(player);
+    this._syncNavigation(frame, count);
+    if (typeof ResizeObserver !== "undefined") {
+      this._videoResize = new ResizeObserver(([entry]) => {
+        if (!frame.isConnected) return;
+        // Leave room for native seek controls and the bottom scrubber on small videos.
+        const { width, height } = entry.contentRect;
+        const compact = width < 360 || height < 202;
+        if (frame.classList.contains("compact") === compact) return;
+        frame.classList.toggle("compact", compact);
+        this._syncNavigation(frame, this._list().length);
+      });
+      this._videoResize.observe(frame);
     }
-  }
-
-  _renderLightbox(d, ev, count) {
-    d.innerHTML = this._snapshot(ev);
-    this._addNavigation(d, count);
-    this._addPlayback(d, ev);
-    if (d.parentElement.localName === "ha-adaptive-dialog") {
-      d.parentElement.headerTitle = this._companyLabel(ev.co) + " · " + this._when(ev.t);
-    } else {
-      d.appendChild(this._mediaButton("close", "close", "playbtn lbclose"));
-    }
+    this._loadClip(player, ev);
   }
 }
 

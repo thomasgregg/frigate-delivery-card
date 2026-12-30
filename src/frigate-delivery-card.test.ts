@@ -18,6 +18,19 @@ class HlsPlayer extends HTMLElement {
 }
 customElements.define("ha-hls-player", HlsPlayer);
 
+class AdaptiveDialog extends HTMLElement {
+  open = false;
+  width = "medium";
+  get mode() { return "dialog"; }
+  headerTitle = "";
+  headerSubtitle = "";
+}
+customElements.define("ha-adaptive-dialog", AdaptiveDialog);
+
+function dismiss(root: ShadowRoot) {
+  root.querySelector("ha-adaptive-dialog")!.dispatchEvent(new Event("closed"));
+}
+
 function resolvedClip(id: string) {
   return { url: `/resolved/${id}/index.m3u8?authSig=example`, mime_type: "application/x-mpegURL" };
 }
@@ -74,12 +87,13 @@ describe("Frigate Delivery Card localization", () => {
     });
     expect(card.shadowRoot?.querySelector(".thumbs")).not.toBeNull();
     expect(card.shadowRoot?.querySelector("#play")?.getAttribute("label")).toBe("Play clip");
-    expect(card.shadowRoot?.querySelector("#fs")?.getAttribute("label")).toBe("Fullscreen");
+    expect(card.shadowRoot?.querySelector("#fs")?.getAttribute("label")).toBe("Enlarge image");
     expect(card.shadowRoot?.querySelector(".chip.all")?.textContent).toContain("All (1)");
 
     (card.shadowRoot?.querySelector("#play") as HTMLButtonElement).click();
-    expect(card.shadowRoot?.querySelector(".stage ha-hls-player")).not.toBeNull();
-    (card.shadowRoot?.querySelector("#play") as HTMLButtonElement).click();
+    expect(card.shadowRoot?.querySelector(".stage ha-hls-player")).toBeNull();
+    expect(card.shadowRoot?.querySelector(".lb ha-hls-player")).not.toBeNull();
+    dismiss(card.shadowRoot!);
     expect(card.shadowRoot?.querySelector(".stage > img")).not.toBeNull();
   });
 
@@ -109,7 +123,7 @@ describe("Frigate Delivery Card localization", () => {
 
     await vi.waitFor(() => expect(card.shadowRoot?.querySelector(".chip.all")?.textContent).toContain("Alle (1)"));
     expect(card.shadowRoot?.querySelector("#play")?.getAttribute("label")).toBe("Clip abspielen");
-    expect(card.shadowRoot?.querySelector("#fs")?.getAttribute("label")).toBe("Vollbild");
+    expect(card.shadowRoot?.querySelector("#fs")?.getAttribute("label")).toBe("Bild vergrößern");
   });
 
   it("localizes the graphical editor without changing stored values", () => {
@@ -134,7 +148,7 @@ describe("Frigate Delivery Card localization", () => {
     expect(JSON.stringify(form.schema)).toContain("Zusätzliche Ereigniskategorien");
   });
   it.each([undefined, "contain", "cover", "invalid", "cover; color:red"])(
-    "uses safe video fit %s in inline and fullscreen playback", async (fitMode) => {
+    "uses safe video fit %s from either Play button", async (fitMode) => {
       const Card = customElements.get("frigate-delivery-card") as CustomElementConstructor;
       const card = new Card() as CardElement;
       card.setConfig({ camera: "entrance", fit_mode: fitMode, slideshow: 0 });
@@ -144,14 +158,13 @@ describe("Frigate Delivery Card localization", () => {
       await vi.waitFor(() => expect(card.shadowRoot?.querySelector("#fs")).not.toBeNull());
       const root = card.shadowRoot!;
       (root.querySelector("#fs") as HTMLButtonElement).click();
-      (root.querySelector(".lbplay") as HTMLButtonElement).click();
+      (root.querySelector(".lb .play") as HTMLButtonElement).click();
       const expected = fitMode === "cover" ? "cover" : "contain";
       expect(root.querySelector<HlsPlayer>(".lb ha-hls-player")?.fitMode).toBe(expected);
-      (root.querySelector(".lbclose") as HTMLButtonElement).click();
+      dismiss(root);
       expect(root.querySelector(".lb")).toBeNull();
-      (root.querySelector("#play") as HTMLButtonElement).click();
-      expect(root.querySelector<HlsPlayer>(".stage ha-hls-player")?.fitMode).toBe(expected);
-      (root.querySelector("#play") as HTMLButtonElement).click();
+      root.querySelector<HTMLElement>("#play")!.click();
+      expect(root.querySelector<HlsPlayer>(".lb ha-hls-player")?.fitMode).toBe(expected);
       expect(root.querySelector(".stage > img")).not.toBeNull();
     }
   );
@@ -210,70 +223,59 @@ describe("Shared event navigation", () => {
 
   afterEach(() => {
     card.remove();
-    Reflect.deleteProperty(document, "fullscreenEnabled");
     vi.useRealTimers();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
 
-  // happy-dom has native dialog handling but no Fullscreen API.
-  function mockFullscreen(request: () => Promise<void>) {
-    const stub = vi.fn(request);
-    const create = document.createElement.bind(document);
-    vi.spyOn(document, "createElement").mockImplementation((tag) => {
-      const el = create(tag);
-      if (tag === "div") el.requestFullscreen = stub;
-      return el;
+  it("uses HA buttons and icons for every floating control on both snapshots", async () => {
+    const { root, click } = await mount();
+    click("#fs");
+    for (const selector of [".stage", ".lb"]) {
+      const area = root.querySelector(selector)!;
+      const icons = Array.from(area.querySelectorAll("ha-icon-button ha-icon"), el => el.getAttribute("icon"));
+      expect(icons).toEqual(["mdi:chevron-left", "mdi:chevron-right",
+        ...(selector === ".stage" ? ["mdi:fullscreen"] : []), "mdi:play"]);
+      expect(area.querySelector("button, [style*='icon-button-size']")).toBeNull();
+      expect(area.querySelectorAll("ha-icon-button[label]")).toHaveLength(icons.length);
+    }
+    expect(root.querySelector(".stage + .thumbs")).not.toBeNull();
+  });
+
+  it("keeps the selection and player intact when the available video space changes", async () => {
+    const { root, click } = await mount();
+    let resize!: (entries: { contentRect: { width: number; height: number } }[]) => void;
+    const disconnect = vi.fn();
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(cb: typeof resize) { resize = cb; }
+      observe() {}
+      disconnect = disconnect;
     });
-    return stub;
-  }
-
-  it("keeps one native fullscreen session across navigation and releases playback on browser exit", async () => {
-    const { root, click, snapshot } = await mount();
-    const request = mockFullscreen(async () => {});
-    click("#fs");
-    const viewer = root.querySelector<HTMLElement>(".lb")!;
-    expect(request.mock.contexts).toEqual([viewer]);
-    let active: Element | null = viewer;
-    Object.defineProperty(root, "fullscreenElement", { get: () => active });
-    viewer.dispatchEvent(new Event("fullscreenchange"));
+    click("#play");
+    const player = root.querySelector("ha-hls-player");
+    resize([{ contentRect: { width: 320, height: 180 } }]);
+    expect(root.querySelectorAll('[slot="headerActionItems"].nav')).toHaveLength(2);
+    expect(root.querySelector(".lb .nav")).toBeNull();
+    resize([{ contentRect: { width: 400, height: 225 } }]);
+    expect(root.querySelectorAll(".lb .nav")).toHaveLength(2);
+    expect(root.querySelector("ha-hls-player")).toBe(player);
     click(".lb .next");
-    click(".lbplay");
-    const video = viewer.querySelector("ha-hls-player")!;
-    active = video;
-    video.dispatchEvent(new Event("fullscreenchange", { bubbles: true }));
-    expect(root.querySelector(".lb")).toBe(viewer);
-    expect(request).toHaveBeenCalledTimes(1);
-    active = null;
-    viewer.dispatchEvent(new Event("fullscreenchange"));
-    expect(video.isConnected).toBe(false);
-    expect(root.querySelector("dialog")).toBeNull();
-    expect(snapshot(".stage")).toContain("/middle/");
+    expect(disconnect).toHaveBeenCalledOnce();
+    expect(player?.isConnected).toBe(false);
+    expect(root.querySelector(".lb img")?.getAttribute("src")).toContain("/middle/");
   });
 
-  it("keeps the native modal usable when fullscreen is denied and handles native dismissal", async () => {
-    const { root, click, snapshot } = await mount();
-    mockFullscreen(async () => { throw new TypeError("Denied"); });
-    click(".stage img");
-    await Promise.resolve();
-    const dialog = root.querySelector("dialog")!;
-    expect(dialog.open).toBe(true);
-    click(".lb .prev");
-    expect(snapshot(".lb")).toContain("/first/");
-    dialog.close();
-    await vi.waitFor(() => expect(root.querySelector("dialog")).toBeNull());
-    expect(snapshot(".stage")).toContain("/first/");
-  });
-
-  it("removes the modal when disconnected while a fullscreen request is pending", async () => {
-    const { root, click } = await mount({ slideshow: 2 });
-    let deny!: () => void;
-    mockFullscreen(() => new Promise((_, reject) => { deny = reject; }));
-    click("#fs");
+  it("ignores an outstanding media request when disconnected", async () => {
+    const { root, click, hass } = await mount({ slideshow: 2 });
+    let finish!: (value: ReturnType<typeof resolvedClip>) => void;
+    hass.callWS.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    click("#play");
+    const player = root.querySelector<HlsPlayer>("ha-hls-player")!;
     card.remove();
-    deny();
+    finish(resolvedClip("late"));
     await Promise.resolve();
-    expect(root.querySelector("dialog")).toBeNull();
+    expect(player.url).toBeUndefined();
+    expect(root.querySelector("ha-adaptive-dialog")).toBeNull();
   });
 
   it("uses the same localized controls, wraps within the filter and keeps the selected event on close", async () => {
@@ -281,8 +283,8 @@ describe("Shared event navigation", () => {
     click('.chip[data-co="dhl"]');
     click(".stage img");
     for (const selector of [".stage", ".lb"]) {
-      expect(root.querySelector(selector + " .nav.prev")?.getAttribute("aria-label")).toBe("Vorheriges Ereignis");
-      expect(root.querySelector(selector + " .nav.next")?.getAttribute("title")).toBe("Nächstes Ereignis");
+      expect(root.querySelector(selector + " .nav.prev")?.getAttribute("label")).toBe("Vorheriges Ereignis");
+      expect(root.querySelector(selector + " .nav.next")?.getAttribute("label")).toBe("Nächstes Ereignis");
     }
     click(".lb .prev");
     expect(snapshot(".lb")).toContain("/first/");
@@ -290,7 +292,7 @@ describe("Shared event navigation", () => {
     expect(snapshot(".lb")).toContain("/latest/");
     click(".lb .next");
     expect(snapshot(".lb")).toContain("/first/");
-    click(".lbclose");
+    dismiss(root);
     expect(root.querySelector(".lb")).toBeNull();
     expect(snapshot(".stage")).toContain("/first/");
     expect(root.querySelector(".thumbs .on")?.getAttribute("src")).toBe(snapshot(".stage"));
@@ -307,48 +309,46 @@ describe("Shared event navigation", () => {
     click(".pill[data-i='1']");
     click("#fs");
     expect(snapshot(".lb")).toContain("/middle/");
-    expect(root.querySelector(".lbplay")).toBeNull();
+    expect(root.querySelector(".lb .play")).toBeNull();
     click(".lb .next");
     await vi.advanceTimersByTimeAsync(8000);
     expect(snapshot(".lb")).toContain("/latest/");
     expect(root.querySelector(".pill.on")?.getAttribute("data-i")).toBe("2");
-    click(".lb img");
+    dismiss(root);
     expect(root.querySelector(".lb")).toBeNull();
     await vi.advanceTimersByTimeAsync(2000);
     expect(snapshot(".stage")).toContain("/first/");
   });
 
-  it("plays the new selection and keeps navigation hidden during playback, even across a refresh", async () => {
+  it("preserves the player and event navigation across a refresh", async () => {
     vi.useFakeTimers();
     const { root, click } = await mount({ refresh: 2 });
     click("#fs");
     click(".lb .next");
-    click(".lbplay");
+    click(".lb .play");
     const video = root.querySelector<HlsPlayer>(".lb ha-hls-player");
     await vi.advanceTimersByTimeAsync(2000);
     expect(video?.url).toBe(resolvedClip("middle").url);
     expect(root.querySelector(".lb ha-hls-player")).toBe(video);
-    expect(root.querySelector(".lb .nav")).toBeNull();
-    click(".lbclose");
-    click("#play");
-    expect(root.querySelector(".stage .nav")).toBeNull();
-    click("#play");
-    expect(root.querySelectorAll(".stage .nav")).toHaveLength(2);
+    expect(root.querySelectorAll(".lb .nav")).toHaveLength(2);
+    click(".lb .prev");
+    expect(video?.isConnected).toBe(false);
+    expect(root.querySelector(".lb img")?.getAttribute("src")).toContain("/latest/");
   });
 
-  it.each(["inline", "fullscreen"])("uses a single native player with the visible poster in %s", async (mode) => {
+  it.each(["card", "viewer"])("uses a single native player with the visible poster in %s", async (mode) => {
     const { root, click, hass } = await mount();
-    const fullscreen = mode === "fullscreen";
-    if (fullscreen) click("#fs");
-    const area = fullscreen ? ".lb" : ".stage";
+    const enlarged = mode === "viewer";
+    if (enlarged) click("#fs");
+    const area = enlarged ? ".lb" : ".stage";
     const image = root.querySelector<HTMLImageElement>(area + " img")!;
     image.src = "/api/frigate/notifications/latest/thumbnail.jpg";
-    const play = fullscreen ? ".lbplay" : "#play";
+    const play = enlarged ? ".lb .play" : "#play";
     expect(root.querySelector(play + " ha-icon")?.getAttribute("icon")).toBe("mdi:play");
     click(play);
-    const player = root.querySelector<HlsPlayer>(area + " ha-hls-player")!;
+    const player = root.querySelector<HlsPlayer>(".lb ha-hls-player")!;
     expect(root.querySelectorAll("ha-hls-player")).toHaveLength(1);
-    expect(root.querySelector("video, ha-spinner, .playbtn.lbplay")).toBeNull();
+    expect(root.querySelector("video, ha-spinner, .lb .play")).toBeNull();
     expect(player.posterUrl).toBe(image.src);
     await vi.waitFor(() => expect(player.url).toBe(resolvedClip("latest").url));
     expect(hass.callWS).toHaveBeenLastCalledWith({
@@ -358,85 +358,119 @@ describe("Shared event navigation", () => {
     expect(player.controls && player.autoPlay && player.playsInline).toBe(true);
     player.click();
     expect(player.isConnected).toBe(true);
-    click(fullscreen ? ".lbclose" : "#play");
+    dismiss(root);
     expect(player.isConnected).toBe(false);
   });
 
-  it.each(["reel", "timeline"])("leaves all native video controls unobstructed in %s", async (view) => {
+  it.each(["reel", "timeline"])("uses only the HA header for returning to a snapshot in %s", async (view) => {
     const { root, click, snapshot } = await mount({ view, grid_options: { rows: 4 } });
     click("#play");
-    const strip = root.querySelector(view === "reel" ? ".thumbs" : ".tl")!;
-    const back = root.querySelector("ha-icon-button#play")!;
-    expect(back.parentElement).toBe(strip.parentElement);
+    const back = root.querySelector('ha-icon-button[slot="headerActionItems"].back')!;
     expect(back.getAttribute("label")).toBe("Zurück zum Bild");
+    expect(back.querySelector("ha-icon")?.getAttribute("icon")).toBe("mdi:image-outline");
+    expect(root.querySelector("ha-card .back, .lb .play, .lb .fs")).toBeNull();
     await Promise.resolve();
-    expect(root.querySelector(".stage")!.children).toHaveLength(1);
-    expect(root.querySelector<HlsPlayer>(".stage > ha-hls-player")?.controls).toBe(true);
-    click("ha-icon-button#play");
-    expect(snapshot(".stage")).toContain("/latest/");
-    expect(root.querySelector(".events ha-icon-button")).toBeNull();
+    expect(root.querySelector<HlsPlayer>(".lb > ha-hls-player")?.controls).toBe(true);
+    click(".back");
+    expect(snapshot(".lb")).toContain("/latest/");
+    expect(root.querySelector(".back, ha-hls-player")).toBeNull();
   });
 
-  function mockAdaptiveDialog(mode: "bottom-sheet" | "dialog", fullscreenEnabled = true) {
-    const get = customElements.get.bind(customElements);
-    const create = document.createElement.bind(document);
-    const request = vi.fn(async () => {});
-    vi.spyOn(customElements, "get").mockImplementation((name) =>
-      name === "ha-adaptive-dialog" ? class extends HTMLElement {} : get(name)
-    );
-    vi.spyOn(document, "createElement").mockImplementation((tag) => {
-      const element = create(tag);
-      if (tag === "ha-adaptive-dialog") Object.assign(element, { mode });
-      if (tag === "div") element.requestFullscreen = request;
-      return element;
-    });
-    Object.defineProperty(document, "fullscreenEnabled", { configurable: true, value: fullscreenEnabled });
-    return request;
-  }
-
-  it.each(["bottom-sheet", "dialog"] as const)("uses HA's %s and lets HA dismiss the viewer", async (mode) => {
+  it.each(["bottom-sheet", "dialog"])("lets HA handle %s presentation and dismissal", async (mode) => {
     const { root, click, snapshot } = await mount();
-    const request = mockAdaptiveDialog(mode, mode === "bottom-sheet");
+    vi.spyOn(AdaptiveDialog.prototype, "mode", "get").mockReturnValue(mode);
     click("#fs");
-    const dialog = root.querySelector("ha-adaptive-dialog") as HTMLElement & {
-      open: boolean; headerTitle: string; flexContent: boolean;
-    };
+    const dialog = root.querySelector<AdaptiveDialog>("ha-adaptive-dialog")!;
+    expect(dialog.mode).toBe(mode);
     expect(dialog.open).toBe(true);
-    expect(dialog.flexContent).toBe(true);
-    expect(request).not.toHaveBeenCalled();
-    expect(root.querySelector("dialog")).toBeNull();
-    expect(dialog.querySelector(".lbclose")).toBeNull();
+    expect(dialog.width).toBe("large");
+    expect(dialog.style.getPropertyValue("--dialog-content-padding")).toBe(mode === "bottom-sheet" ? "0" : "");
+    expect(root.querySelector("dialog, .lbclose")).toBeNull();
     const title = dialog.headerTitle;
     click(".lb .next");
     expect(dialog.headerTitle).not.toBe(title);
-    click(".lbplay");
+    expect(dialog.headerSubtitle).toContain("entrance");
+    click(".lb .play");
     const video = dialog.querySelector<HlsPlayer>("ha-hls-player")!;
     await Promise.resolve();
     expect(video.controls).toBe(true);
-    dialog.dispatchEvent(new Event("closed"));
+    dismiss(root);
     expect(video.isConnected).toBe(false);
     expect(root.querySelector(".lb")).toBeNull();
     expect(snapshot(".stage")).toContain("/middle/");
   });
 
-  it("keeps the desktop fullscreen gesture when HA selects dialog mode", async () => {
+  it("loads HA's dialog on a cold dashboard before opening a single viewer", async () => {
     const { root, click } = await mount();
-    const request = mockAdaptiveDialog("dialog");
+    const get = customElements.get.bind(customElements);
+    let loaded = false;
+    vi.spyOn(customElements, "get").mockImplementation(name =>
+      name === "ha-adaptive-dialog" && !loaded ? undefined : get(name));
+    const importMoreInfoControl = vi.fn(() => { loaded = true; });
+    vi.stubGlobal("loadCardHelpers", async () => ({ importMoreInfoControl }));
+    vi.spyOn(customElements, "whenDefined").mockResolvedValue(AdaptiveDialog);
     click("#fs");
-    expect(request).toHaveBeenCalledOnce();
-    expect(root.querySelector("ha-adaptive-dialog")).toBeNull();
-    expect(root.querySelector("dialog[open] .lbplay")).not.toBeNull();
-    click(".lbclose");
+    click("#fs");
+    await vi.waitFor(() => expect(root.querySelectorAll("ha-adaptive-dialog")).toHaveLength(1));
+    expect(importMoreInfoControl).toHaveBeenCalledWith("camera");
+    expect(root.querySelector(".lb img")).not.toBeNull();
+  });
+
+  it("leaves the dashboard usable when HA cannot provide the adaptive dialog", async () => {
+    const { root, click, snapshot } = await mount();
+    const get = customElements.get.bind(customElements);
+    const unavailable = vi.spyOn(customElements, "get").mockImplementation(name =>
+      name === "ha-adaptive-dialog" ? undefined : get(name));
+    vi.stubGlobal("loadCardHelpers", async () => { throw new Error("offline"); });
+    click("#play");
+    await vi.waitFor(() => expect(root.querySelector("ha-alert")).not.toBeNull());
+    expect(root.querySelector("dialog, ha-hls-player")).toBeNull();
+    expect(snapshot(".stage")).toContain("/latest/");
+    unavailable.mockRestore();
+    click("#fs");
+    expect(root.querySelector("ha-alert")).toBeNull();
+    expect(snapshot(".lb")).toContain("/latest/");
+  });
+
+  it("updates navigation and labels during playback without replacing the player", async () => {
+    vi.useFakeTimers();
+    const { root, click, hass } = await mount({ refresh: 2 });
+    click("#play");
+    const player = root.querySelector("ha-hls-player");
+    const prev = root.querySelector(".lb .prev");
+    card.hass = { ...hass, locale: { ...hass.locale, language: "en" } };
+    expect(root.querySelector(".lb .prev")).toBe(prev);
+    expect(prev?.getAttribute("label")).toBe("Previous event");
+    expect(root.querySelector(".back")?.getAttribute("label")).toBe("Back to image");
+    hass.callWS.mockResolvedValueOnce([events[0]]);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(root.querySelector(".nav")).toBeNull();
+    expect(root.querySelector("ha-hls-player")).toBe(player);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(root.querySelectorAll(".lb .nav")).toHaveLength(2);
+    hass.callWS.mockResolvedValueOnce([events[1]]);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(player?.isConnected).toBe(false);
+    expect(root.querySelector(".lb img")?.getAttribute("src")).toContain("/middle/");
+  });
+
+  it("hides Play when Frigate explicitly reports no clip", async () => {
+    vi.useFakeTimers();
+    const { hass, root, click } = await mount({ refresh: 2 });
+    hass.callWS.mockResolvedValueOnce([{ ...events[1], has_clip: false }]);
+    await vi.advanceTimersByTimeAsync(2000);
+    click("#fs");
+    expect(root.querySelector(".play, .nav")).toBeNull();
+    expect(root.querySelector(".lb img")).not.toBeNull();
   });
 
   it("drops a late resolution when the sheet closes and resumes the slideshow", async () => {
     vi.useFakeTimers();
     const { root, click, snapshot, hass } = await mount({ slideshow: 2 });
-    mockAdaptiveDialog("bottom-sheet");
     let finish!: (value: ReturnType<typeof resolvedClip>) => void;
     hass.callWS.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
     click(".stage img");
-    click(".lbplay");
+    click(".lb .play");
     const dialog = root.querySelector("ha-adaptive-dialog")!;
     const player = dialog.querySelector<HlsPlayer>("ha-hls-player")!;
     dialog.dispatchEvent(new Event("closed"));
@@ -459,13 +493,13 @@ describe("Shared event navigation", () => {
     expect(importMoreInfoControl).not.toHaveBeenCalled();
     click("#fs");
     click(".lb .next");
-    click(".lbplay");
+    click(".lb .play");
     await vi.waitFor(() => expect(root.querySelector<HlsPlayer>(".lb ha-hls-player")?.url).toBe(resolvedClip("middle").url));
     expect(importMoreInfoControl).toHaveBeenCalledWith("camera");
     expect(registered).toHaveBeenCalledWith("more-info-camera");
     expect(hass.callWS).toHaveBeenCalledTimes(2);
     expect(root.querySelector(".stage ha-hls-player")).toBeNull();
-    click(".lbclose");
+    dismiss(root);
     click("#play");
     expect(importMoreInfoControl).toHaveBeenCalledOnce();
   });
@@ -488,10 +522,10 @@ describe("Shared event navigation", () => {
     for (const id of ["one", "two"]) {
       hass.callWS.mockResolvedValueOnce(resolvedClip(id));
       click("#fs");
-      click(".lbplay");
+      click(".lb .play");
       const player = root.querySelector<HlsPlayer>("ha-hls-player")!;
       await vi.waitFor(() => expect(player.url).toBe(resolvedClip(id).url));
-      click(".lbclose");
+      dismiss(root);
       expect(player.isConnected).toBe(false);
     }
     expect(hass.callWS.mock.calls[1]).toEqual(hass.callWS.mock.calls[2]);
@@ -505,8 +539,8 @@ describe("Shared event navigation", () => {
     const importMoreInfoControl = vi.fn();
     vi.stubGlobal("loadCardHelpers", async () => ({ importMoreInfoControl }));
     click("#fs");
-    click(".lbplay");
-    click(".lbclose");
+    click(".lb .play");
+    dismiss(root);
     await Promise.resolve();
     expect(importMoreInfoControl).not.toHaveBeenCalled();
     expect(hass.callWS).toHaveBeenCalledOnce();
@@ -520,21 +554,21 @@ describe("Shared event navigation", () => {
       name === "ha-hls-player" ? undefined : get(name));
     vi.stubGlobal("loadCardHelpers", async () => { throw new Error("Unavailable"); });
     click("#play");
-    await vi.waitFor(() => expect(root.querySelector(".stage ha-alert")).not.toBeNull());
+    await vi.waitFor(() => expect(root.querySelector(".lb ha-alert")).not.toBeNull());
     expect(hass.callWS).toHaveBeenCalledOnce();
-    click("#play");
-    expect(root.querySelector(".stage img")).not.toBeNull();
+    click(".back");
+    expect(root.querySelector(".lb img")).not.toBeNull();
   });
 
-  it.each(["inline", "fullscreen"])("reports resolver failures without switching players in %s", async (mode) => {
+  it.each(["card", "viewer"])("reports resolver failures without switching players in %s", async (mode) => {
     const { root, click, hass } = await mount();
     hass.callWS.mockRejectedValueOnce(new Error("Unknown or disallowed identifier"));
-    if (mode === "fullscreen") click("#fs");
-    click(mode === "fullscreen" ? ".lbplay" : "#play");
+    if (mode === "viewer") click("#fs");
+    click(mode === "viewer" ? ".lb .play" : "#play");
     await vi.waitFor(() => expect(root.querySelector("ha-alert")?.textContent).toContain("Medien"));
     expect(root.querySelector("ha-hls-player, video, ha-spinner, ha-alert ha-button")).toBeNull();
     expect(hass.callWS).toHaveBeenCalledTimes(2);
-    click(mode === "fullscreen" ? ".lbclose" : "#play");
+    dismiss(root);
     expect(root.querySelector(".stage img")).not.toBeNull();
     expect(root.querySelector("ha-alert")).toBeNull();
   });
@@ -545,8 +579,8 @@ describe("Shared event navigation", () => {
     hass.callWS.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
     click("#play");
     const old = root.querySelector<HlsPlayer>("ha-hls-player")!;
-    click(".thumbs img[data-i='1']");
-    click("#play");
+    click(".lb .next");
+    click(".lb .play");
     const current = root.querySelector<HlsPlayer>("ha-hls-player")!;
     finish(resolvedClip("latest"));
     await vi.waitFor(() => expect(current.url).toBe(resolvedClip("middle").url));
