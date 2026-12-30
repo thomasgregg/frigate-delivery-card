@@ -7,6 +7,21 @@ type CardElement = HTMLElement & {
   setConfig(config: Record<string, unknown>): void;
 };
 
+// The HA component owns its internal <video>. These tests exercise its public API.
+class HlsPlayer extends HTMLElement {
+  url?: string;
+  fitMode?: string;
+  posterUrl?: string;
+  controls = false;
+  autoPlay = false;
+  playsInline = false;
+}
+customElements.define("ha-hls-player", HlsPlayer);
+
+function resolvedClip(id: string) {
+  return { url: `/resolved/${id}/index.m3u8?authSig=example`, mime_type: "application/x-mpegURL" };
+}
+
 function makeHass(language = "en") {
   return {
     language,
@@ -63,7 +78,7 @@ describe("Frigate Delivery Card localization", () => {
     expect(card.shadowRoot?.querySelector(".chip.all")?.textContent).toContain("All (1)");
 
     (card.shadowRoot?.querySelector("#play") as HTMLButtonElement).click();
-    expect(card.shadowRoot?.querySelector("video#clipvid")).not.toBeNull();
+    expect(card.shadowRoot?.querySelector(".stage ha-hls-player")).not.toBeNull();
     (card.shadowRoot?.querySelector("#play") as HTMLButtonElement).click();
     expect(card.shadowRoot?.querySelector(".stage > img")).not.toBeNull();
   });
@@ -130,14 +145,12 @@ describe("Frigate Delivery Card localization", () => {
       const root = card.shadowRoot!;
       (root.querySelector("#fs") as HTMLButtonElement).click();
       (root.querySelector(".lbplay") as HTMLButtonElement).click();
-      expect(root.querySelector(".lb video")).not.toBeNull();
+      const expected = fitMode === "cover" ? "cover" : "contain";
+      expect(root.querySelector<HlsPlayer>(".lb ha-hls-player")?.fitMode).toBe(expected);
       (root.querySelector(".lbclose") as HTMLButtonElement).click();
       expect(root.querySelector(".lb")).toBeNull();
       (root.querySelector("#play") as HTMLButtonElement).click();
-      expect(root.querySelector(".stage video")).not.toBeNull();
-      expect(root.querySelector("style")?.textContent).toContain(
-        `.stage video,.lb video{width:100%;height:100%;object-fit:${fitMode === "cover" ? "cover" : "contain"};background:#000`
-      );
+      expect(root.querySelector<HlsPlayer>(".stage ha-hls-player")?.fitMode).toBe(expected);
       (root.querySelector("#play") as HTMLButtonElement).click();
       expect(root.querySelector(".stage > img")).not.toBeNull();
     }
@@ -181,7 +194,9 @@ describe("Shared event navigation", () => {
 
   async function mount(config: Record<string, unknown> = {}) {
     const hass = makeHass("de");
-    hass.callWS.mockResolvedValue(events);
+    hass.callWS.mockImplementation(async (request) => request.type === "media_source/resolve_media"
+      ? resolvedClip(request.media_content_id.split("/").pop())
+      : events);
     card = document.createElement("frigate-delivery-card") as CardElement;
     card.setConfig({ camera: "entrance", slideshow: 0, ...config });
     document.body.append(card);
@@ -198,6 +213,7 @@ describe("Shared event navigation", () => {
     Reflect.deleteProperty(document, "fullscreenEnabled");
     vi.useRealTimers();
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
   });
 
   // happy-dom has native dialog handling but no Fullscreen API.
@@ -223,15 +239,14 @@ describe("Shared event navigation", () => {
     viewer.dispatchEvent(new Event("fullscreenchange"));
     click(".lb .next");
     click(".lbplay");
-    const video = viewer.querySelector("video")!;
-    const pause = vi.spyOn(video, "pause");
+    const video = viewer.querySelector("ha-hls-player")!;
     active = video;
     video.dispatchEvent(new Event("fullscreenchange", { bubbles: true }));
     expect(root.querySelector(".lb")).toBe(viewer);
     expect(request).toHaveBeenCalledTimes(1);
     active = null;
     viewer.dispatchEvent(new Event("fullscreenchange"));
-    expect(pause).toHaveBeenCalledOnce();
+    expect(video.isConnected).toBe(false);
     expect(root.querySelector("dialog")).toBeNull();
     expect(snapshot(".stage")).toContain("/middle/");
   });
@@ -309,10 +324,10 @@ describe("Shared event navigation", () => {
     click("#fs");
     click(".lb .next");
     click(".lbplay");
-    const video = root.querySelector<HTMLVideoElement>(".lb video");
+    const video = root.querySelector<HlsPlayer>(".lb ha-hls-player");
     await vi.advanceTimersByTimeAsync(2000);
-    expect(video?.src).toContain("/middle/clip.mp4");
-    expect(root.querySelector(".lb video")).toBe(video);
+    expect(video?.url).toBe(resolvedClip("middle").url);
+    expect(root.querySelector(".lb ha-hls-player")).toBe(video);
     expect(root.querySelector(".lb .nav")).toBeNull();
     click(".lbclose");
     click("#play");
@@ -322,7 +337,7 @@ describe("Shared event navigation", () => {
   });
 
   it.each(["inline", "fullscreen"])("uses a single native player with the visible poster in %s", async (mode) => {
-    const { root, click } = await mount();
+    const { root, click, hass } = await mount();
     const fullscreen = mode === "fullscreen";
     if (fullscreen) click("#fs");
     const area = fullscreen ? ".lb" : ".stage";
@@ -331,17 +346,20 @@ describe("Shared event navigation", () => {
     const play = fullscreen ? ".lbplay" : "#play";
     expect(root.querySelector(play + " ha-icon")?.getAttribute("icon")).toBe("mdi:play");
     click(play);
-    const video = root.querySelector<HTMLVideoElement>(area + " video")!;
-    expect(root.querySelectorAll("video")).toHaveLength(1);
-    expect(video.poster).toBe(image.src);
-    await Promise.resolve();
-    expect(video.controls && !video.paused && video.playsInline).toBe(true);
-    expect(video.src).toContain("/latest/clip.mp4");
-    video.click();
-    expect(video.isConnected).toBe(true);
+    const player = root.querySelector<HlsPlayer>(area + " ha-hls-player")!;
+    expect(root.querySelectorAll("ha-hls-player")).toHaveLength(1);
+    expect(root.querySelector("video, ha-spinner, .playbtn.lbplay")).toBeNull();
+    expect(player.posterUrl).toBe(image.src);
+    await vi.waitFor(() => expect(player.url).toBe(resolvedClip("latest").url));
+    expect(hass.callWS).toHaveBeenLastCalledWith({
+      type: "media_source/resolve_media",
+      media_content_id: "media-source://frigate/frigate/event/clips/entrance/latest",
+    });
+    expect(player.controls && player.autoPlay && player.playsInline).toBe(true);
+    player.click();
+    expect(player.isConnected).toBe(true);
     click(fullscreen ? ".lbclose" : "#play");
-    expect(video.isConnected).toBe(false);
-    expect(video.hasAttribute("src")).toBe(false);
+    expect(player.isConnected).toBe(false);
   });
 
   it.each(["reel", "timeline"])("leaves all native video controls unobstructed in %s", async (view) => {
@@ -353,7 +371,7 @@ describe("Shared event navigation", () => {
     expect(back.getAttribute("label")).toBe("Zurück zum Bild");
     await Promise.resolve();
     expect(root.querySelector(".stage")!.children).toHaveLength(1);
-    expect(root.querySelector(".stage > video[controls]")).not.toBeNull();
+    expect(root.querySelector<HlsPlayer>(".stage > ha-hls-player")?.controls).toBe(true);
     click("ha-icon-button#play");
     expect(snapshot(".stage")).toContain("/latest/");
     expect(root.querySelector(".events ha-icon-button")).toBeNull();
@@ -392,11 +410,11 @@ describe("Shared event navigation", () => {
     click(".lb .next");
     expect(dialog.headerTitle).not.toBe(title);
     click(".lbplay");
-    const video = dialog.querySelector("video")!;
+    const video = dialog.querySelector<HlsPlayer>("ha-hls-player")!;
     await Promise.resolve();
     expect(video.controls).toBe(true);
     dialog.dispatchEvent(new Event("closed"));
-    expect(video.hasAttribute("src")).toBe(false);
+    expect(video.isConnected).toBe(false);
     expect(root.querySelector(".lb")).toBeNull();
     expect(snapshot(".stage")).toContain("/middle/");
   });
@@ -411,249 +429,133 @@ describe("Shared event navigation", () => {
     click(".lbclose");
   });
 
-  it("lets a sheet close during signing without starting the late clip or leaving the slideshow paused", async () => {
+  it("drops a late resolution when the sheet closes and resumes the slideshow", async () => {
     vi.useFakeTimers();
     const { root, click, snapshot, hass } = await mount({ slideshow: 2 });
     mockAdaptiveDialog("bottom-sheet");
-    vi.spyOn(HTMLVideoElement.prototype, "canPlayType").mockReturnValue("maybe");
-    let finish!: (value: { path: string }) => void;
-    const pending = new Promise<{ path: string }>((resolve) => { finish = resolve; });
-    hass.callWS.mockReturnValueOnce(pending);
+    let finish!: (value: ReturnType<typeof resolvedClip>) => void;
+    hass.callWS.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
     click(".stage img");
     click(".lbplay");
     const dialog = root.querySelector("ha-adaptive-dialog")!;
-    const video = dialog.querySelector("video")!;
+    const player = dialog.querySelector<HlsPlayer>("ha-hls-player")!;
     dialog.dispatchEvent(new Event("closed"));
-    finish({ path: "/late.m3u8" });
+    finish(resolvedClip("late"));
     await vi.advanceTimersByTimeAsync(2000);
-    expect(video.hasAttribute("src")).toBe(false);
+    expect(player.url).toBeUndefined();
+    expect(player.isConnected).toBe(false);
     expect(snapshot(".stage")).toContain("/middle/");
   });
 
-  it("plays from the enlarged snapshot without first starting a clip on the card", async () => {
-    const { root, click } = await mount();
-    click(".stage img");
-    click(".lb .next");
-    expect(root.querySelector("dialog[open] .lbplay")?.getAttribute("label")).toBe("Clip abspielen");
-    click(".lbplay");
-    expect(root.querySelector<HTMLVideoElement>("dialog video")?.src).toContain("/middle/clip.mp4");
-    expect(root.querySelector(".stage video")).toBeNull();
-    click(".lbclose");
-    expect(root.querySelector("video")).toBeNull();
-  });
-
-  it.each(["inline", "fullscreen"])("shows loading instead of a second Play prompt in %s", async (mode) => {
-    const { root, click } = await mount();
-    let started!: () => void;
-    const pending = new Promise<void>((resolve) => { started = resolve; });
-    const play = vi.spyOn(HTMLVideoElement.prototype, "play").mockReturnValue(pending);
-    if (mode === "fullscreen") click("#fs");
-    click(mode === "fullscreen" ? ".lbplay" : "#play");
-    const video = root.querySelector("video")!;
-    expect(play).toHaveBeenCalledOnce();
-    expect(video.controls).toBe(false);
-    expect(video.nextElementSibling?.localName).toBe("ha-spinner");
-    expect(video.parentElement!.querySelector('ha-icon[icon="mdi:play"]')).toBeNull();
-    started();
-    await pending;
-    expect(video.controls).toBe(true);
-    expect(root.querySelector("ha-spinner")).toBeNull();
-  });
-
-  it("leaves native Play available when the browser requires a direct tap", async () => {
-    vi.useFakeTimers();
-    vi.spyOn(HTMLVideoElement.prototype, "canPlayType").mockReturnValue("maybe");
-    const { root, hass, click } = await mount();
-    hass.callWS.mockResolvedValueOnce({ path: "/gesture.m3u8" });
-    vi.spyOn(HTMLVideoElement.prototype, "play").mockRejectedValue(new DOMException("Blocked", "NotAllowedError"));
-    click("#fs");
-    click(".lbplay");
-    await vi.advanceTimersByTimeAsync(20000);
-    expect(root.querySelector("video")?.controls).toBe(true);
-    expect(root.querySelector("video")?.src).toContain("/gesture.m3u8");
-    expect(root.querySelector("ha-spinner, ha-alert")).toBeNull();
-  });
-
-  it("falls back to MP4 only once and keeps the selected poster and controls", async () => {
-    vi.spyOn(HTMLVideoElement.prototype, "canPlayType").mockReturnValue("maybe");
-    vi.spyOn(HTMLVideoElement.prototype, "play").mockReturnValue(new Promise<void>(() => {}));
-    const { root, hass, click } = await mount();
-    hass.callWS.mockResolvedValueOnce({ path: "/playlist.m3u8" });
+  it("loads HA's camera controls on demand on a fresh dashboard", async () => {
+    const { root, click, hass } = await mount();
+    const get = customElements.get.bind(customElements);
+    let loaded = false;
+    vi.spyOn(customElements, "get").mockImplementation((name) =>
+      name === "ha-hls-player" && !loaded ? undefined : get(name));
+    const importMoreInfoControl = vi.fn(() => { loaded = true; });
+    vi.stubGlobal("loadCardHelpers", async () => ({ importMoreInfoControl }));
+    const registered = vi.spyOn(customElements, "whenDefined").mockResolvedValue(HlsPlayer);
+    expect(importMoreInfoControl).not.toHaveBeenCalled();
     click("#fs");
     click(".lb .next");
     click(".lbplay");
-    const video = root.querySelector<HTMLVideoElement>(".lb video")!;
-    await vi.waitFor(() => expect(video.src).toContain("playlist.m3u8"));
-    expect(hass.callWS).toHaveBeenLastCalledWith(expect.objectContaining({
-      type: "auth/sign_path", path: "/api/frigate/vod/event/middle/index.m3u8",
-    }));
-    video.dispatchEvent(new Event("error"));
-    expect(root.querySelector(".lb video")).toBe(video);
-    expect(video.poster).toContain("/middle/snapshot.jpg");
-    expect(video.src).toContain("/middle/clip.mp4");
-    video.dispatchEvent(new Event("error"));
-    expect(root.querySelector(".lb video")).toBeNull();
-    expect(root.querySelector("ha-spinner")).toBeNull();
-    expect(root.querySelector(".lb ha-alert")?.getAttribute("alert-type")).toBe("error");
+    await vi.waitFor(() => expect(root.querySelector<HlsPlayer>(".lb ha-hls-player")?.url).toBe(resolvedClip("middle").url));
+    expect(importMoreInfoControl).toHaveBeenCalledWith("camera");
+    expect(registered).toHaveBeenCalledWith("more-info-camera");
+    expect(hass.callWS).toHaveBeenCalledTimes(2);
+    expect(root.querySelector(".stage ha-hls-player")).toBeNull();
     click(".lbclose");
-    expect(root.querySelector(".stage img")?.getAttribute("src")).toContain("/middle/");
+    click("#play");
+    expect(importMoreInfoControl).toHaveBeenCalledOnce();
   });
 
-  it.each(["signing", "playlist"])("recovers from a stalled %s request without a late restart", async (step) => {
+  it("uses the source camera and configured instance for a multi-camera event", async () => {
     vi.useFakeTimers();
-    vi.spyOn(HTMLVideoElement.prototype, "canPlayType").mockReturnValue("maybe");
-    const play = vi.spyOn(HTMLVideoElement.prototype, "play");
-    if (step === "playlist") play.mockReturnValueOnce(new Promise<void>(() => {}));
+    const { root, click, hass } = await mount({ cameras: ["entrance", "side"], instance_id: "garage", refresh: 2 });
+    expect(root.querySelector("#play")).toBeNull(); // ambiguous event data
+    hass.callWS.mockResolvedValueOnce([{ ...events[1], camera: "side" }]);
+    await vi.advanceTimersByTimeAsync(2000);
+    click("#play");
+    expect(hass.callWS).toHaveBeenLastCalledWith({
+      type: "media_source/resolve_media",
+      media_content_id: "media-source://frigate/garage/event/clips/side/middle",
+    });
+  });
+
+  it("requests a fresh HA URL each time the same clip opens", async () => {
     const { root, click, hass } = await mount();
-    let finish!: (value: { path: string }) => void;
-    const pending = new Promise<{ path: string }>((resolve) => { finish = resolve; });
-    hass.callWS.mockReturnValueOnce(pending);
+    for (const id of ["one", "two"]) {
+      hass.callWS.mockResolvedValueOnce(resolvedClip(id));
+      click("#fs");
+      click(".lbplay");
+      const player = root.querySelector<HlsPlayer>("ha-hls-player")!;
+      await vi.waitFor(() => expect(player.url).toBe(resolvedClip(id).url));
+      click(".lbclose");
+      expect(player.isConnected).toBe(false);
+    }
+    expect(hass.callWS.mock.calls[1]).toEqual(hass.callWS.mock.calls[2]);
+  });
+
+  it("does not start a clip when the viewer closes while HA loads its controls", async () => {
+    const { root, click, hass } = await mount();
+    const get = customElements.get.bind(customElements);
+    vi.spyOn(customElements, "get").mockImplementation((name) =>
+      name === "ha-hls-player" ? undefined : get(name));
+    const importMoreInfoControl = vi.fn();
+    vi.stubGlobal("loadCardHelpers", async () => ({ importMoreInfoControl }));
     click("#fs");
     click(".lbplay");
-    const video = root.querySelector("video")!;
-    if (step === "playlist") finish({ path: "/slow.m3u8" });
-    await vi.advanceTimersByTimeAsync(14999);
-    expect(video.controls).toBe(false);
-    expect(root.querySelector("ha-spinner")).not.toBeNull();
-    expect(video.src).not.toContain("clip.mp4");
-    await vi.advanceTimersByTimeAsync(1);
-    finish({ path: "/late.m3u8" });
-    await vi.advanceTimersByTimeAsync(30000);
-    expect(root.querySelector("video")).toBe(video);
-    expect(video.src).toContain("/latest/clip.mp4");
-    expect(video.controls).toBe(true);
-    expect(root.querySelector("ha-spinner")).toBeNull();
-    expect(play).toHaveBeenCalledTimes(step === "playlist" ? 2 : 1);
+    click(".lbclose");
+    await Promise.resolve();
+    expect(importMoreInfoControl).not.toHaveBeenCalled();
+    expect(hass.callWS).toHaveBeenCalledOnce();
+    expect(root.querySelector("ha-hls-player")).toBeNull();
   });
 
-  it("does not switch sources when a playing clip buffers or the user pauses", async () => {
-    vi.useFakeTimers();
-    vi.spyOn(HTMLVideoElement.prototype, "canPlayType").mockReturnValue("probably");
+  it("keeps the snapshot accessible if HA cannot load the camera module", async () => {
     const { root, click, hass } = await mount();
-    hass.callWS.mockResolvedValueOnce({ path: "/playing.m3u8" });
+    const get = customElements.get.bind(customElements);
+    vi.spyOn(customElements, "get").mockImplementation((name) =>
+      name === "ha-hls-player" ? undefined : get(name));
+    vi.stubGlobal("loadCardHelpers", async () => { throw new Error("Unavailable"); });
     click("#play");
-    await vi.advanceTimersByTimeAsync(1000);
-    const video = root.querySelector("video")!;
-    video.dispatchEvent(new Event("waiting"));
-    video.pause();
-    await vi.advanceTimersByTimeAsync(20000);
-    expect(video.src).toContain("/playing.m3u8");
-    expect(video.paused).toBe(true);
-    expect(video.controls).toBe(true);
-  });
-
-  it("keeps a playing clip across language changes and resumes on MP4 after an HLS error", async () => {
-    vi.spyOn(HTMLVideoElement.prototype, "canPlayType").mockReturnValue("probably");
-    const { root, hass, click } = await mount();
-    hass.callWS.mockResolvedValueOnce({ path: "/playlist.m3u8" });
-    click("#play");
-    const video = root.querySelector<HTMLVideoElement>("#clipvid")!;
-    await vi.waitFor(() => expect(video.src).toContain("playlist.m3u8"));
-    video.dispatchEvent(new Event("loadeddata"));
-    card.hass = makeHass("en");
-    expect(root.querySelector("#clipvid")).toBe(video);
-    expect(video.src).toContain("/playlist.m3u8");
-    video.currentTime = 4;
-    video.dispatchEvent(new Event("error"));
-    expect(video.src).toContain("/latest/clip.mp4");
-    expect(root.querySelector(".stage ha-alert")).toBeNull();
-    Object.defineProperty(video, "duration", { configurable: true, value: 30 });
-    video.currentTime = 0;
-    video.dispatchEvent(new Event("loadedmetadata"));
-    expect(video.currentTime).toBe(4);
-    video.dispatchEvent(new Event("error"));
-    expect(root.querySelector(".stage ha-alert")).not.toBeNull();
-    expect(video.hasAttribute("src")).toBe(false);
+    await vi.waitFor(() => expect(root.querySelector(".stage ha-alert")).not.toBeNull());
+    expect(hass.callWS).toHaveBeenCalledOnce();
     click("#play");
     expect(root.querySelector(".stage img")).not.toBeNull();
   });
 
-  it("falls back when HLS fails between the first frame and playback", async () => {
-    vi.spyOn(HTMLVideoElement.prototype, "canPlayType").mockReturnValue("maybe");
-    vi.spyOn(HTMLVideoElement.prototype, "play").mockReturnValueOnce(new Promise<void>(() => {}));
+  it.each(["inline", "fullscreen"])("reports resolver failures without switching players in %s", async (mode) => {
     const { root, click, hass } = await mount();
-    hass.callWS.mockResolvedValueOnce({ path: "/playlist.m3u8" });
-    click("#fs");
-    click(".lbplay");
-    const video = root.querySelector("video")!;
-    await vi.waitFor(() => expect(video.src).toContain("playlist.m3u8"));
-    video.dispatchEvent(new Event("loadeddata"));
-    video.dispatchEvent(new Event("error"));
-    await vi.waitFor(() => expect(video.controls).toBe(true));
-    expect(video.src).toContain("/latest/clip.mp4");
-    expect(root.querySelector("ha-alert, ha-spinner")).toBeNull();
-  });
-
-  it("does not resume a paused clip on a fatal stream error", async () => {
-    vi.spyOn(HTMLVideoElement.prototype, "canPlayType").mockReturnValue("maybe");
-    const play = vi.spyOn(HTMLVideoElement.prototype, "play");
-    const { root, click, hass } = await mount();
-    hass.callWS.mockResolvedValueOnce({ path: "/playlist.m3u8" });
-    click("#play");
-    const video = root.querySelector("video")!;
-    await vi.waitFor(() => expect(video.controls).toBe(true));
-    video.pause();
-    video.dispatchEvent(new Event("error"));
-    expect(video.src).toContain("/latest/clip.mp4");
-    expect(video.paused && video.controls).toBe(true);
-    expect(play).toHaveBeenCalledOnce();
-    expect(root.querySelector("ha-spinner")).toBeNull();
-  });
-
-  it.each(["inline", "fullscreen"])("retries the same event in %s without blaming recording settings", async (mode) => {
-    const { root, click } = await mount();
+    hass.callWS.mockRejectedValueOnce(new Error("Unknown or disallowed identifier"));
     if (mode === "fullscreen") click("#fs");
-    const area = mode === "fullscreen" ? ".lb" : ".stage";
-    click(area + " .next");
-    click(area + (mode === "fullscreen" ? " .lbplay" : " #play"));
-    const video = root.querySelector("video")!;
-    const poster = video.poster;
-    for (let i = 0; i < 2; i++) {
-      await vi.waitFor(() => expect(video.controls).toBe(true));
-      video.dispatchEvent(new Event("error"));
-      const alert = root.querySelector(area + " ha-alert")!;
-      expect(alert.textContent).toContain("Der Clip konnte nicht abgespielt werden.");
-      expect(alert.textContent).not.toContain("Frigate");
-      const retry = alert.querySelector<HTMLElement>('ha-button[slot="action"]')!;
-      expect(retry.textContent).toBe("Erneut versuchen");
-      retry.click();
-      expect(root.querySelector(area + " video")).toBe(video);
-      expect(video.src).toContain("/middle/clip.mp4");
-      expect(video.poster).toBe(poster);
-      expect(root.querySelector("ha-alert")).toBeNull();
-    }
+    click(mode === "fullscreen" ? ".lbplay" : "#play");
+    await vi.waitFor(() => expect(root.querySelector("ha-alert")?.textContent).toContain("Medien"));
+    expect(root.querySelector("ha-hls-player, video, ha-spinner, ha-alert ha-button")).toBeNull();
+    expect(hass.callWS).toHaveBeenCalledTimes(2);
     click(mode === "fullscreen" ? ".lbclose" : "#play");
-    expect(root.querySelector("video, ha-spinner")).toBeNull();
+    expect(root.querySelector(".stage img")).not.toBeNull();
+    expect(root.querySelector("ha-alert")).toBeNull();
   });
 
-  it("uses MP4 when playlist signing fails", async () => {
-    vi.spyOn(HTMLVideoElement.prototype, "canPlayType").mockReturnValue("maybe");
-    const { root, hass, click } = await mount();
-    hass.callWS.mockRejectedValueOnce(new Error("Playlist unavailable"));
+  it("keeps a second event playing if the first resolution returns late", async () => {
+    const { root, click, hass } = await mount();
+    let finish!: (value: ReturnType<typeof resolvedClip>) => void;
+    hass.callWS.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
     click("#play");
-    await vi.waitFor(() => expect(root.querySelector<HTMLVideoElement>("#clipvid")?.src).toContain("/latest/clip.mp4"));
-  });
-
-  it("ignores a late playlist when fullscreen closes and another event starts", async () => {
-    vi.spyOn(HTMLVideoElement.prototype, "canPlayType").mockReturnValue("probably");
-    const { root, hass, click } = await mount();
-    let finish!: (value: { path: string }) => void;
-    const pending = new Promise<{ path: string }>((resolve) => { finish = resolve; });
-    hass.callWS.mockReturnValueOnce(pending).mockResolvedValueOnce({ path: "/second.m3u8" });
-    click("#fs");
-    click(".lbplay");
-    const old = root.querySelector<HTMLVideoElement>(".lb video")!;
-    expect(old.poster).toContain("/latest/snapshot.jpg");
-    click(".lbclose");
-    click(".stage .next");
+    const old = root.querySelector<HlsPlayer>("ha-hls-player")!;
+    click(".thumbs img[data-i='1']");
     click("#play");
-    finish({ path: "/old.m3u8" });
-    await pending;
-    const current = root.querySelector<HTMLVideoElement>("#clipvid")!;
-    expect(old.hasAttribute("src")).toBe(false);
-    expect(current.src).toContain("/second.m3u8");
+    const current = root.querySelector<HlsPlayer>("ha-hls-player")!;
+    finish(resolvedClip("latest"));
+    await vi.waitFor(() => expect(current.url).toBe(resolvedClip("middle").url));
+    expect(old.url).toBeUndefined();
+    expect(old.isConnected).toBe(false);
+    card.hass = makeHass("en");
+    expect(root.querySelector("ha-hls-player")).toBe(current);
     card.remove();
-    expect(current.hasAttribute("src")).toBe(false);
+    expect(current.isConnected).toBe(false);
   });
 
   it("keeps the selection by ID when events arrive and handles one or no remaining events", async () => {

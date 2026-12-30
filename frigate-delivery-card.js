@@ -9,9 +9,8 @@ const de = {
   backToImage: "Zurück zum Bild",
   cameraHelp: "Wie in der Frigate-Konfiguration benannt",
   cameraLabel: "Frigate-Kameraname (wie in der Frigate-Konfiguration)",
-  clipsLabel: "Schaltfläche zur Clip-Wiedergabe (erfordert aktivierte Frigate-Aufzeichnung)",
-  clipPlaybackFailed: "Der Clip konnte nicht abgespielt werden.",
-  retry: "Erneut versuchen",
+  clipsLabel: "Schaltfläche zur Clip-Wiedergabe (erfordert Frigate-Aufzeichnungen und Medienbrowser)",
+  clipUnavailable: "Home Assistant konnte diesen Clip nicht öffnen. Prüfe Medien → Frigate → Clips.",
   close: "Schließen",
   customCardDescription: "Frigate-Ereignisschnappschüsse, nach sub_label (Zustelldienste, Gesichter, Kennzeichen) gefiltert, mit Diashow, Zeitleiste, Filterchips und Clip-Wiedergabe.",
   eventSnapshot: "Ereignis-Schnappschuss: {company}",
@@ -69,9 +68,8 @@ const en = {
   backToImage: "Back to image",
   cameraHelp: "As named in your Frigate configuration",
   cameraLabel: "Frigate camera name (as in Frigate configuration)",
-  clipsLabel: "Clip playback button (requires 'record' to be enabled in Frigate)",
-  clipPlaybackFailed: "Couldn’t play this clip.",
-  retry: "Retry",
+  clipsLabel: "Clip playback button (requires Frigate recordings and Media Browser)",
+  clipUnavailable: "Home Assistant couldn’t open this clip. Check Media → Frigate → Clips.",
   close: "Close",
   customCardDescription: "Frigate event snapshots filtered by sub_label (delivery companies, faces, plates) with slideshow, timeline, filter chips and clip playback.",
   eventSnapshot: "{company} event snapshot",
@@ -144,7 +142,7 @@ function localize(key, language, replacements = {}) {
     template
   );
 }
-const FDC_VERSION = "1.30.0-beta.7";
+const FDC_VERSION = "1.30.0-beta.8";
 const FDC_COLORS = {
   dhl: { bg: "#FFCC00", fg: "#D40511" },
   dpd: { bg: "#DC0032", fg: "#FFFFFF" },
@@ -747,6 +745,7 @@ class FrigateDeliveryCard extends HTMLElement {
       }
       const evs = raw.map((e) => ({
         id: e.id,
+        camera: e.camera || (c.cameras ? c.cameras.length === 1 ? c.cameras[0] : null : c.camera),
         co: e.__person ? "person" : e.__unrecognized ? "other" : String(Array.isArray(e.sub_label) ? e.sub_label[0] : e.sub_label || e.label || "").split(",")[0].trim().toLowerCase(),
         t: e.start_time
       })).filter((e) => e.id && e.co).sort((a, b) => c.sort === "oldest" ? a.t - b.t : b.t - a.t);
@@ -798,21 +797,8 @@ class FrigateDeliveryCard extends HTMLElement {
     return `/api/frigate/notifications/${id}/thumbnail.jpg`;
   }
   _stopClip() {
-    const video = this.shadowRoot?.querySelector("#clipvid");
-    this._releaseVideo(video);
-    video?.remove();
+    this.shadowRoot?.querySelector(".stage ha-hls-player")?.remove();
     this._playing = false;
-  }
-  _releaseVideo(video) {
-    if (!video) return;
-    clearTimeout(this._clipStartup);
-    video.onerror = null;
-    video.onloadedmetadata = null;
-    video.onloadeddata = null;
-    video.onplaying = null;
-    video.pause();
-    video.removeAttribute("src");
-    video.load();
   }
   _mediaButton(action, icon, className = "") {
     const button = document.createElement("ha-icon-button");
@@ -825,7 +811,7 @@ class FrigateDeliveryCard extends HTMLElement {
     return button;
   }
   _addPlayback(container, ev) {
-    if (!this._cfg.clips) return;
+    if (!this._cfg.clips || !ev.camera) return;
     const inline = container.id === "stage";
     const play = this._mediaButton("playClip", "play", inline ? "playbtn" : "playbtn lbplay");
     if (inline) play.id = "play";
@@ -834,13 +820,12 @@ class FrigateDeliveryCard extends HTMLElement {
       event.stopPropagation();
       const image = container.querySelector("img");
       if (!image) return;
-      const video = document.createElement("video");
-      video.playsInline = true;
-      video.poster = image.currentSrc || image.src;
-      video.onclick = (e) => e.stopPropagation();
+      const player = document.createElement("ha-hls-player");
+      player.posterUrl = image.currentSrc || image.src;
+      player.fitMode = this._cfg.fit_mode;
+      player.onclick = (e) => e.stopPropagation();
       if (inline) {
         this._playing = true;
-        video.id = "clipvid";
         const back = this._mediaButton("backToImage", "close");
         back.id = "play";
         back.onclick = (e) => {
@@ -852,83 +837,39 @@ class FrigateDeliveryCard extends HTMLElement {
       }
       play.remove();
       container.querySelectorAll(".nav, .cap, .fs").forEach((el) => el.remove());
-      image.replaceWith(video);
-      this._loadClip(video, ev.id);
+      image.replaceWith(player);
+      this._loadClip(player, ev);
     };
   }
-  // Keep the same player and controls when falling back from native HLS to MP4.
-  async _loadClip(video, id) {
-    video.controls = false;
-    const loading = document.createElement("ha-spinner");
-    video.after(loading);
-    const mp4 = `/api/frigate/notifications/${id}/clip.mp4`;
-    let tryingHls = Boolean(video.canPlayType("application/vnd.apple.mpegurl"));
-    const start = async (src, position = 0, paused = false) => {
-      if (!video.isConnected) return;
-      if (position > 0) {
-        video.onloadedmetadata = () => {
-          video.onloadedmetadata = null;
-          if (position < video.duration) video.currentTime = position;
-        };
+  async _loadClip(player, ev) {
+    try {
+      if (!customElements.get("ha-hls-player")) {
+        const helpers = await window.loadCardHelpers();
+        if (!player.isConnected) return;
+        helpers.importMoreInfoControl("camera");
+        await customElements.whenDefined("more-info-camera");
+        if (!customElements.get("ha-hls-player")) throw new Error("Missing HA player");
       }
-      video.controls = paused;
-      video.src = src;
-      if (paused) {
-        loading.remove();
-        return;
+      if (!player.isConnected) return;
+      const media = await this._hass.callWS({
+        type: "media_source/resolve_media",
+        media_content_id: `media-source://frigate/${this._cfg.instance_id}/event/clips/${ev.camera}/${ev.id}`
+      });
+      if (!player.isConnected) return;
+      if (!media?.url || media.mime_type !== "application/x-mpegURL") {
+        throw new Error("Expected a Frigate HLS clip");
       }
-      if (!loading.isConnected) video.after(loading);
-      try {
-        await video.play();
-      } catch {
-        if (video.error) return;
-      }
-      if (!video.isConnected || video.getAttribute("src") !== src) return;
-      clearTimeout(this._clipStartup);
-      loading.remove();
-      video.controls = true;
-    };
-    video.onloadeddata = video.onplaying = () => clearTimeout(this._clipStartup);
-    const useMp4 = () => {
-      clearTimeout(this._clipStartup);
-      tryingHls = false;
-      start(mp4, video.currentTime, video.controls && video.paused);
-    };
-    video.onerror = () => {
-      if (!video.isConnected) return;
-      if (tryingHls) return useMp4();
-      loading.remove();
-      this._releaseVideo(video);
+      player.controls = true;
+      player.autoPlay = true;
+      player.playsInline = true;
+      player.url = media.url;
+    } catch {
+      if (!player.isConnected) return;
       const alert = document.createElement("ha-alert");
       alert.setAttribute("alert-type", "error");
-      alert.textContent = this._t("clipPlaybackFailed");
-      const retry = document.createElement("ha-button");
-      retry.slot = "action";
-      retry.setAttribute("appearance", "plain");
-      retry.textContent = this._t("retry");
-      retry.onclick = (event) => {
-        event.stopPropagation();
-        if (!alert.isConnected) return;
-        alert.replaceWith(video);
-        this._loadClip(video, id);
-      };
-      alert.append(retry);
-      video.replaceWith(alert);
-    };
-    if (!tryingHls) return start(mp4);
-    this._clipStartup = setTimeout(useMp4, 15e3);
-    let signed;
-    try {
-      signed = await this._hass.callWS({
-        type: "auth/sign_path",
-        path: `/api/frigate/vod/event/${id}/index.m3u8`,
-        expires: 3600
-      });
-    } catch {
+      alert.textContent = this._t("clipUnavailable");
+      player.replaceWith(alert);
     }
-    if (!video.isConnected || !tryingHls) return;
-    if (signed?.path) start(signed.path);
-    else useMp4();
   }
   _when(t) {
     const d = new Date(t * 1e3);
@@ -1002,8 +943,7 @@ class FrigateDeliveryCard extends HTMLElement {
       .stage{position:relative;min-width:0;margin:clamp(7px,2cqi,10px) clamp(8px,2.4cqi,12px);border-radius:var(--ha-card-border-radius,12px);overflow:hidden;
         aspect-ratio:16/9;background:var(--secondary-background-color);cursor:pointer}
       .stage img{width:100%;height:100%;object-fit:cover;display:block}
-      .stage video,.lb video{width:100%;height:100%;object-fit:${this._cfg.fit_mode};background:#000;display:block;cursor:default}
-      video + ha-spinner{position:absolute;inset:0;margin:auto;pointer-events:none}
+      ha-hls-player{width:100%;height:100%;--video-max-height:100%;background:#000;cursor:default}
       .cap{position:absolute;z-index:1;inset-inline:0;bottom:0;min-width:0;padding:clamp(16px,4cqi,20px) clamp(10px,3cqi,14px) clamp(7px,2cqi,10px);color:#fff;font-size:clamp(12px,3.2cqi,14px);font-weight:500;
         background:linear-gradient(transparent,rgba(0,0,0,.72));display:flex;gap:8px;justify-content:space-between;align-items:baseline;pointer-events:none}
       .cap>span:last-child{min-width:0;max-width:58%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:end}
@@ -1034,7 +974,7 @@ class FrigateDeliveryCard extends HTMLElement {
       ha-adaptive-dialog .lb{flex:1}
       .lb{position:relative;height:100%;min-height:0;background:#000;display:flex;flex-direction:column;align-items:center;justify-content:center;cursor:zoom-out}
       .lb img{width:100%;height:100%;object-fit:contain}
-      .lb img,.lb video{flex:1;min-height:0}
+      .lb img,.lb ha-hls-player{flex:1;min-height:0}
       .lb .lbplay{inset:auto}
       .lb:not(:fullscreen) .lbclose{position:static;order:-1;align-self:flex-end;flex:none}
     </style><ha-card><div id="body"></div></ha-card>`;
@@ -1114,7 +1054,6 @@ class FrigateDeliveryCard extends HTMLElement {
   _closeLightbox(d) {
     const dialog = d.parentElement;
     dialog.onclose = null;
-    this._releaseVideo(d.querySelector("video"));
     dialog.close?.();
     dialog.remove();
     if (this.isConnected) this._startShow();

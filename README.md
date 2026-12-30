@@ -16,7 +16,7 @@ It works especially well with Frigate+ logo recognition for couriers such as DHL
 - **Two views** — `reel` (slideshow + thumbnail strip) and `timeline` (brand-colored time pills above the slideshow)
 - **Brand-colored badges** for every courier the Frigate+ model supports (DHL, DPD, GLS, UPS, Amazon, Hermes, FedEx, USPS, PostNL, PostNord, Royal Mail, An Post, Canada Post, Purolator, NZ Post) on captions, chips and timeline pills; unknown couriers fall back to theme colors
 - **Sort order** — newest first (default) or oldest first
-- **Clip playback** — select Play on the dashboard or in the enlarged viewer. Home Assistant’s loading indicator appears over the snapshot until playback starts. If an HLS stream fails or takes more than 15 seconds to show its first frame, the card tries MP4 once and seeks to the previous position when possible. Browsers without native HLS use MP4 directly. If playback fails, select **Retry** to load the same event again. Use × beside the thumbnails or timeline to return to the image. Frigate recording must be enabled. Set `clips: false` to hide Play.
+- **Clip playback** — select Play on the dashboard or in the enlarged viewer. Both use the same HLS player as Home Assistant’s Media Browser. Frigate chooses the recording window, which can include a few seconds before and after the event. Use × beside the thumbnails or timeline to return to the image. Set `clips: false` to hide Play.
 - **Enlarged view** — tap the image or ⛶. On phones, the viewer uses Home Assistant’s More Info bottom sheet when available. On desktop, it requests browser fullscreen. Use the same previous and next arrows to browse filtered events, then tap ▶ in the center of the snapshot to play the clip. Close the viewer or swipe the sheet down to resume the slideshow from your selection. With **Fit entire video**, black bars preserve the full recording when its shape differs from the screen.
 - **"Other" stops** (optional, `unrecognized: true`) — also show vehicles that stopped without any courier logo, as a gray **OTHER** category. Catches unbranded subcontractor vans (looking at you, Amazon DSPs) that no logo model can identify. The minimum stop duration (`unrecognized_min_duration`, default 30 s) filters out drive-bys
 - **PERSON category** (optional, `persons: true`) — also show every person event as its own teal **PERSON** chip: couriers walking to the door, visitors, passers-by. Note that person and vehicle events are separate objects in Frigate, so a delivery shows up as both a courier event and a person event
@@ -32,14 +32,14 @@ It works especially well with Frigate+ logo recognition for couriers such as DHL
 
 ## How it works
 
-The card talks to the [Frigate Home Assistant integration](https://github.com/blakeblackshear/frigate-hass-integration)'s websocket API (`frigate/events/get`), which natively supports `sub_labels` filtering. Snapshots and clips are served through the integration's built-in proxy. Everything stays inside Home Assistant — the browser never talks to the Frigate server directly.
+The card talks to the [Frigate Home Assistant integration](https://github.com/blakeblackshear/frigate-hass-integration)'s websocket API (`frigate/events/get`), which natively supports `sub_labels` filtering. The integration serves snapshots through its notification proxy. For playback the card sends the event, camera and instance to Home Assistant’s `media_source/resolve_media` and passes the resulting URL to `ha-hls-player`. Everything stays inside Home Assistant — the browser never talks to the Frigate server directly.
 
 ## Requirements
 
 - [Frigate](https://frigate.video) with snapshots enabled for the relevant camera
 - The [Frigate Home Assistant integration](https://github.com/blakeblackshear/frigate-hass-integration) (v5+)
 - For delivery company recognition: a [Frigate+](https://frigate.video/plus/) model that assigns company sub_labels, with the labels listed under `objects: track:` in your Frigate config
-- For clip playback: `record:` enabled in Frigate (event/alert retention is enough)
+- Clip playback requires recordings in Frigate and **Enable the media browser** in the Frigate integration’s options. The player is an internal Home Assistant frontend component, so availability can vary with the installed frontend.
 
 ## Languages
 
@@ -86,7 +86,7 @@ To configure the card visually, edit your dashboard, select **Add card**, and se
 | `view` | string | `reel` | `reel` or `timeline` |
 | `fit_mode` | string | `contain` | Video fit in Appearance: `contain` shows the entire recording; `cover` crops to fill the player. Applies to card playback and fullscreen |
 | `sort` | string | `newest` | Event order: `newest` or `oldest` first |
-| `clips` | boolean | `true` | Show the ▶ clip-playback button (requires Frigate `record:` enabled) |
+| `clips` | boolean | `true` | Show the ▶ clip-playback button (requires Frigate recordings and Media Browser) |
 | `show_all` | boolean | `true` | Show the ALL filter chip (total count + one-tap filter reset). With `false`, tap the active chip to clear the filter |
 | `unrecognized` | boolean | `false` | Also show vehicle stops without a courier logo as an "unrecognized" category |
 | `unrecognized_min_duration` | number | `30` | Minimum stop duration in seconds to count as an OTHER stop |
@@ -283,7 +283,7 @@ actions:
 - **Card doesn't load / unknown card type** — hard-refresh the browser (Ctrl+Shift+R) after installation.
 - **"Unable to find Frigate instance"** — set `instance_id` to your Frigate client id (only relevant with multiple Frigate instances).
 - **Sub_labels are case-sensitive as stored by Frigate** — the card lowercases companies for chips, but the query filter must match what Frigate stores (Frigate+ logo labels are lowercase).
-- **Clip seeking is limited while loading** — when a clip streams as a progressive MP4, seeking may be limited to the portion already buffered.
+- **A clip won’t open** — try the same event in **Media → Frigate → Clips** with **Web browser** selected. If Frigate is missing, check **Enable the media browser** in the integration options. The card no longer switches to a separate MP4 URL.
 
 ## A note on privacy & legality
 
