@@ -21,7 +21,7 @@ import {
   resolveLocale,
 } from "./localize";
 
-const FDC_VERSION = "1.30.0-beta.4";
+const FDC_VERSION = "1.30.0-beta.5";
 
 /** Brand colors for well-known delivery sub_labels (bg / fg). */
 const FDC_COLORS = {
@@ -749,8 +749,10 @@ class FrigateDeliveryCard extends HTMLElement {
 
   _releaseVideo(video) {
     if (!video) return;
+    clearTimeout(this._clipStartup);
     video.onerror = null;
     video.onloadeddata = null;
+    video.onplaying = null;
     video.pause();
     video.removeAttribute("src");
     video.load();
@@ -778,8 +780,6 @@ class FrigateDeliveryCard extends HTMLElement {
       const image = container.querySelector("img");
       if (!image) return;
       const video = document.createElement("video");
-      video.controls = true;
-      video.autoplay = true;
       video.playsInline = true;
       // Use the displayed image, including a thumbnail if the snapshot failed.
       video.poster = image.currentSrc || image.src;
@@ -806,37 +806,64 @@ class FrigateDeliveryCard extends HTMLElement {
 
   // Keep the same player and controls when falling back from native HLS to MP4.
   async _loadClip(video, id) {
+    // iOS otherwise shows a second Play prompt while the source is loading.
+    const loading = document.createElement("ha-spinner");
+    video.after(loading);
     const mp4 = `/api/frigate/notifications/${id}/clip.mp4`;
-    let playlist;
-    if (video.canPlayType("application/vnd.apple.mpegurl")) {
+    let tryingHls = Boolean(video.canPlayType("application/vnd.apple.mpegurl"));
+
+    const start = async (src) => {
+      if (!video.isConnected) return;
+      video.src = src;
       try {
-        const signed = await this._hass.callWS({
-          type: "auth/sign_path",
-          path: `/api/frigate/vod/event/${id}/index.m3u8`,
-          expires: 3600,
-        });
-        playlist = signed.path;
+        await video.play();
       } catch {
-        // The integration may still serve the progressive recording.
+        // Media errors go through onerror. If playback needs a direct gesture,
+        // leave the native controls available to the user.
+        if (video.error) return;
       }
-    }
-    if (!video.isConnected) return;
-    // Never restart a recording from the beginning after playback has started.
-    video.onloadeddata = () => { playlist = null; };
+      if (!video.isConnected || video.getAttribute("src") !== src) return;
+      clearTimeout(this._clipStartup);
+      loading.remove();
+      video.controls = true;
+    };
+    const stopRetry = () => {
+      clearTimeout(this._clipStartup);
+      tryingHls = false;
+    };
+    const useMp4 = () => {
+      stopRetry();
+      start(mp4);
+    };
+    // Never switch sources once the first frame is available.
+    video.onloadeddata = video.onplaying = stopRetry;
     video.onerror = () => {
       if (!video.isConnected) return;
-      if (playlist) {
-        playlist = null;
-        video.src = mp4;
-        return;
-      }
+      if (tryingHls) return useMp4();
+      loading.remove();
       this._releaseVideo(video);
       const alert = document.createElement("ha-alert");
       alert.setAttribute("alert-type", "error");
       alert.textContent = this._t("clipUnavailable") + " " + this._t("clipRequiresRecord");
       video.replaceWith(alert);
     };
-    video.src = playlist || mp4;
+    if (!tryingHls) return start(mp4);
+
+    // A stalled signing request or playlist may never fire a media error.
+    this._clipStartup = setTimeout(useMp4, 15000);
+    let signed;
+    try {
+      signed = await this._hass.callWS({
+        type: "auth/sign_path",
+        path: `/api/frigate/vod/event/${id}/index.m3u8`,
+        expires: 3600,
+      });
+    } catch {
+      // The integration may still serve the progressive recording.
+    }
+    if (!video.isConnected || !tryingHls) return;
+    if (signed?.path) start(signed.path);
+    else useMp4();
   }
 
   _when(t) {
@@ -919,6 +946,7 @@ class FrigateDeliveryCard extends HTMLElement {
         aspect-ratio:16/9;background:var(--secondary-background-color);cursor:pointer}
       .stage img{width:100%;height:100%;object-fit:cover;display:block}
       .stage video,.lb video{width:100%;height:100%;object-fit:${this._cfg.fit_mode};background:#000;display:block;cursor:default}
+      video + ha-spinner{position:absolute;inset:0;margin:auto;width:fit-content;height:fit-content;pointer-events:none}
       .cap{position:absolute;z-index:1;inset-inline:0;bottom:0;min-width:0;padding:clamp(16px,4cqi,20px) clamp(10px,3cqi,14px) clamp(7px,2cqi,10px);color:#fff;font-size:clamp(12px,3.2cqi,14px);font-weight:500;
         background:linear-gradient(transparent,rgba(0,0,0,.72));display:flex;gap:8px;justify-content:space-between;align-items:baseline;pointer-events:none}
       .cap>span:last-child{min-width:0;max-width:58%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:end}

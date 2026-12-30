@@ -334,7 +334,8 @@ describe("Shared event navigation", () => {
     const video = root.querySelector<HTMLVideoElement>(area + " video")!;
     expect(root.querySelectorAll("video")).toHaveLength(1);
     expect(video.poster).toBe(image.src);
-    expect(video.controls && video.autoplay && video.playsInline).toBe(true);
+    await Promise.resolve();
+    expect(video.controls && !video.paused && video.playsInline).toBe(true);
     expect(video.src).toContain("/latest/clip.mp4");
     video.click();
     expect(video.isConnected).toBe(true);
@@ -350,6 +351,7 @@ describe("Shared event navigation", () => {
     const back = root.querySelector("ha-icon-button#play")!;
     expect(back.parentElement).toBe(strip.parentElement);
     expect(back.getAttribute("label")).toBe("Zurück zum Bild");
+    await Promise.resolve();
     expect(root.querySelector(".stage")!.children).toHaveLength(1);
     expect(root.querySelector(".stage > video[controls]")).not.toBeNull();
     click("ha-icon-button#play");
@@ -391,6 +393,7 @@ describe("Shared event navigation", () => {
     expect(dialog.headerTitle).not.toBe(title);
     click(".lbplay");
     const video = dialog.querySelector("video")!;
+    await Promise.resolve();
     expect(video.controls).toBe(true);
     dialog.dispatchEvent(new Event("closed"));
     expect(video.hasAttribute("src")).toBe(false);
@@ -439,8 +442,41 @@ describe("Shared event navigation", () => {
     expect(root.querySelector("video")).toBeNull();
   });
 
+  it.each(["inline", "fullscreen"])("shows loading instead of a second Play prompt in %s", async (mode) => {
+    const { root, click } = await mount();
+    let started!: () => void;
+    const pending = new Promise<void>((resolve) => { started = resolve; });
+    const play = vi.spyOn(HTMLVideoElement.prototype, "play").mockReturnValue(pending);
+    if (mode === "fullscreen") click("#fs");
+    click(mode === "fullscreen" ? ".lbplay" : "#play");
+    const video = root.querySelector("video")!;
+    expect(play).toHaveBeenCalledOnce();
+    expect(video.controls).toBe(false);
+    expect(video.nextElementSibling?.localName).toBe("ha-spinner");
+    expect(video.parentElement!.querySelector('ha-icon[icon="mdi:play"]')).toBeNull();
+    started();
+    await pending;
+    expect(video.controls).toBe(true);
+    expect(root.querySelector("ha-spinner")).toBeNull();
+  });
+
+  it("leaves native Play available when the browser requires a direct tap", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(HTMLVideoElement.prototype, "canPlayType").mockReturnValue("maybe");
+    const { root, hass, click } = await mount();
+    hass.callWS.mockResolvedValueOnce({ path: "/gesture.m3u8" });
+    vi.spyOn(HTMLVideoElement.prototype, "play").mockRejectedValue(new DOMException("Blocked", "NotAllowedError"));
+    click("#fs");
+    click(".lbplay");
+    await vi.advanceTimersByTimeAsync(20000);
+    expect(root.querySelector("video")?.controls).toBe(true);
+    expect(root.querySelector("video")?.src).toContain("/gesture.m3u8");
+    expect(root.querySelector("ha-spinner, ha-alert")).toBeNull();
+  });
+
   it("falls back to MP4 only once and keeps the selected poster and controls", async () => {
     vi.spyOn(HTMLVideoElement.prototype, "canPlayType").mockReturnValue("maybe");
+    vi.spyOn(HTMLVideoElement.prototype, "play").mockReturnValue(new Promise<void>(() => {}));
     const { root, hass, click } = await mount();
     hass.callWS.mockResolvedValueOnce({ path: "/playlist.m3u8" });
     click("#fs");
@@ -457,9 +493,53 @@ describe("Shared event navigation", () => {
     expect(video.src).toContain("/middle/clip.mp4");
     video.dispatchEvent(new Event("error"));
     expect(root.querySelector(".lb video")).toBeNull();
+    expect(root.querySelector("ha-spinner")).toBeNull();
     expect(root.querySelector(".lb ha-alert")?.getAttribute("alert-type")).toBe("error");
     click(".lbclose");
     expect(root.querySelector(".stage img")?.getAttribute("src")).toContain("/middle/");
+  });
+
+  it.each(["signing", "playlist"])("recovers from a stalled %s request without a late restart", async (step) => {
+    vi.useFakeTimers();
+    vi.spyOn(HTMLVideoElement.prototype, "canPlayType").mockReturnValue("maybe");
+    const play = vi.spyOn(HTMLVideoElement.prototype, "play");
+    if (step === "playlist") play.mockReturnValueOnce(new Promise<void>(() => {}));
+    const { root, click, hass } = await mount();
+    let finish!: (value: { path: string }) => void;
+    const pending = new Promise<{ path: string }>((resolve) => { finish = resolve; });
+    hass.callWS.mockReturnValueOnce(pending);
+    click("#fs");
+    click(".lbplay");
+    const video = root.querySelector("video")!;
+    if (step === "playlist") finish({ path: "/slow.m3u8" });
+    await vi.advanceTimersByTimeAsync(14999);
+    expect(video.controls).toBe(false);
+    expect(root.querySelector("ha-spinner")).not.toBeNull();
+    expect(video.src).not.toContain("clip.mp4");
+    await vi.advanceTimersByTimeAsync(1);
+    finish({ path: "/late.m3u8" });
+    await vi.advanceTimersByTimeAsync(30000);
+    expect(root.querySelector("video")).toBe(video);
+    expect(video.src).toContain("/latest/clip.mp4");
+    expect(video.controls).toBe(true);
+    expect(root.querySelector("ha-spinner")).toBeNull();
+    expect(play).toHaveBeenCalledTimes(step === "playlist" ? 2 : 1);
+  });
+
+  it("does not switch sources when a playing clip buffers or the user pauses", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(HTMLVideoElement.prototype, "canPlayType").mockReturnValue("probably");
+    const { root, click, hass } = await mount();
+    hass.callWS.mockResolvedValueOnce({ path: "/playing.m3u8" });
+    click("#play");
+    await vi.advanceTimersByTimeAsync(1000);
+    const video = root.querySelector("video")!;
+    video.dispatchEvent(new Event("waiting"));
+    video.pause();
+    await vi.advanceTimersByTimeAsync(20000);
+    expect(video.src).toContain("/playing.m3u8");
+    expect(video.paused).toBe(true);
+    expect(video.controls).toBe(true);
   });
 
   it("does not restart a clip after the first frame or a language change", async () => {
