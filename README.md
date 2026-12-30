@@ -4,53 +4,34 @@
 [![Latest release](https://img.shields.io/github/v/release/thomasgregg/frigate-delivery-card)](https://github.com/thomasgregg/frigate-delivery-card/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-**See who stopped by, when they arrived and where they left your parcel.** Browse Frigate snapshots and play recordings directly on your Home Assistant dashboard.
+A Home Assistant dashboard card for delivery events from Frigate. Browse visits by courier or time and watch recordings from one or more cameras.
 
 ![Reel with DHL selected and Timeline showing the same visit at 1:51 PM](docs/views.webp)
 
 [Installation](#installation) · [Visual editor](#visual-editor) · [Examples](#examples) · [Configuration](#configuration) · [Troubleshooting](#troubleshooting)
 
-## Find a visit
+## Features
 
-**Reel** is the default view. Select a courier to see just its visits, then pick a thumbnail. The number beside each name counts events. Select the same filter again or choose **All** to clear it.
-
-**Timeline** puts the event times above the picture. If the doorbell rang around 2 PM, pick the closest time to go straight to that snapshot.
-
-- **Filter by courier.** With Frigate+ logo recognition, you can follow Amazon, DHL, FedEx, UPS and other couriers. The card uses the labels Frigate saves and groups different capitalizations together.
-- **Include unmarked vehicles and visitors.** Turn on **Other** for cars that stopped without a sub-label, or **Person** for people walking up to the door. Frigate can record a driver and a van as two separate events.
-- **Choose a time range.** Show events since midnight or look back a fixed number of hours. **Today** and event times follow your Home Assistant profile’s time zone.
-- **Browse at your own pace.** The slideshow pauses while you watch a clip. Your browser can defer off-screen previews, and a background refresh preserves your scroll position.
-
-The selected event stays in view when you rotate your phone or resize the dashboard. You can keep watching a clip without restarting it.
-
-The card reads events from the [Frigate integration](https://docs.frigate.video/integrations/home-assistant/). Frigate manages the snapshots and recordings, so there are no extra folders or cleanup automations to maintain.
-
-If the card helps you keep track of deliveries, [⭐ **give it a star on GitHub**](https://github.com/thomasgregg/frigate-delivery-card) to help other Home Assistant users find it.
+- **Reel** combines a snapshot slideshow, thumbnails and event counts by courier.
+- **Timeline** shows each visit as a color-coded timestamp.
+- **Filters** support Frigate+ courier logos, custom sub-labels, objects and zones. Optional categories include people and cars without a recognized logo.
+- **History** covers today or a rolling time window. Event times follow your Home Assistant profile.
 
 ## Snapshots and recordings
 
-Select **Play** to watch a clip in the card. Tap the snapshot or choose **Expand** for a larger view. On a desktop, move the pointer over the picture to reveal the controls.
+Home Assistant’s HLS player handles playback in the card and in the enlarged viewer. The viewer opens as a dialog on desktop and a swipeable sheet on phones.
 
 ![The same Frigate snapshot in a desktop dialog and a phone sheet, with the video button in each header](docs/viewer.webp)
 
-| Action | On the dashboard | In the enlarged viewer |
-|---|---|---|
-| Play a recording | Select **Play** beside **Expand**. | Select the video icon in the header. |
-| Return to the snapshot | Select the photo icon above the video. | Select the photo icon in the header. |
-| Browse other events | Choose a thumbnail, a time or a snapshot arrow. | Use **Previous** or **Next** on the snapshot. |
-| End your review | Return to the snapshot or select another event. | Close the dialog or swipe down on the phone sheet. The card keeps your selection. |
-
-Both views use Home Assistant’s HLS player. Use its controls to pause, seek or enter video fullscreen. During playback the event arrows disappear so they stay clear of the video controls. Selecting a different event stops the current recording.
-
 ## Installation
 
-You need a camera in [Frigate](https://frigate.video/) and the [Frigate integration for Home Assistant](https://github.com/blakeblackshear/frigate-hass-integration).
+The card uses snapshots and recordings managed by [Frigate](https://frigate.video/) through the [Frigate integration for Home Assistant](https://docs.frigate.video/integrations/home-assistant/).
 
-| To use | Set up |
+| Feature | Requirements |
 |---|---|
-| Full snapshots | Enable snapshots for the camera in Frigate. If a snapshot is missing, the card tries the event thumbnail. |
-| Courier filters | Use a Frigate+ model that recognizes the logos you want and include them in `objects.track`. You can also supply your own sub-labels. |
-| Video playback | Enable recording in Frigate and **Enable the media browser** in the Frigate integration options. Check that the clip plays under **Media → Frigate → Clips**. |
+| Full snapshots | Snapshots enabled for the camera. The event thumbnail serves as a fallback. |
+| Courier recognition | A Frigate+ model with the relevant logos in `objects.track`. Custom sub-labels also work. |
+| Video playback | Recording enabled in Frigate and **Enable the media browser** selected in the integration options. |
 
 ### Install with HACS
 
@@ -59,7 +40,7 @@ You need a camera in [Frigate](https://frigate.video/) and the [Frigate integrat
 1. Open **HACS**, search for **Frigate Delivery Card** and select **Download**.
 2. Reload the dashboard. HACS registers the card resource automatically.
 3. Edit your dashboard, select **Add card** and search for **Frigate Delivery Card**.
-4. Enter the camera name from your Frigate configuration, such as `entrance`, and select **Save**.
+4. Enter the Frigate camera name (for example, `entrance`), then select **Save**.
 
 <details>
 <summary>Manual installation</summary>
@@ -73,25 +54,15 @@ You need a camera in [Frigate](https://frigate.video/) and the [Frigate integrat
 
 ## Visual editor
 
-Enter the camera name as it appears in Frigate. For example, use `entrance` for a camera named `entrance`, even if Home Assistant calls the entity `camera.entrance`.
-
-Under **Couriers / sub labels**, keep the defaults, select individual couriers or type your own values. Clear the list to browse events by object or zone alone.
+The visual editor supports a single Frigate camera, preset couriers and custom sub-labels. [Multi-camera configurations](#recognized-vehicles-across-two-cameras) use YAML.
 
 ![Home Assistant visual editor with the camera name, courier picker and five settings sections](docs/editor.webp)
 
-| Section | What you can change |
-|---|---|
-| **View & playback** | Choose Reel or Timeline, sort events, show or hide All and Play, and set slideshow and refresh intervals. |
-| **Appearance** | Choose **Fit entire video** to see every edge, or **Crop to fill** to remove black bars by cropping the video. |
-| **Time range** | Choose Today or a rolling window and set the event limit. |
-| **Additional event categories** | Include people and cars without sub-labels. Set how long a car must stop to count. |
-| **Advanced** | Restrict the main query by object, filter by zone or select a Frigate instance. |
-
-The card follows your dashboard theme. Known couriers keep their brand colors. Home Assistant supplies shared control labels, and the card and editor provide English and German text with English as the fallback. Date and time formatting follows your profile.
+The card follows the dashboard theme and preserves courier brand colors. The card and editor support English and German, with English as the fallback.
 
 ### Sections dashboard sizing
 
-Choose **Fit height to content** to keep a 16:9 snapshot and allow filters to wrap. With a fixed height, the media fills the available space and the filters and previews scroll horizontally.
+**Fit height to content** preserves the 16:9 snapshot and lets filters wrap. Fixed-height cards use horizontal scrolling for filters and previews.
 
 | View | Default size | Minimum size |
 |---|---|---|
@@ -120,7 +91,7 @@ period: today
 
 ### Selected couriers and unmarked vehicles
 
-Include cars that stopped for at least 45 seconds without a sub-label.
+A daily view of DHL, DPD and UPS deliveries plus cars that stopped for at least 45 seconds without a sub-label.
 
 ```yaml
 type: custom:frigate-delivery-card
@@ -133,7 +104,7 @@ unrecognized_min_duration: 45
 
 ### People at the mailbox
 
-Clear the courier list to see people in the mailbox zone, including anyone without a recognized logo. This example keeps the current snapshot on screen and hides playback controls.
+Person events in the mailbox zone over the last 48 hours, with the slideshow and video playback disabled.
 
 ```yaml
 type: custom:frigate-delivery-card
@@ -148,7 +119,7 @@ clips: false
 
 ### Recognized vehicles across two cameras
 
-Use **Show code editor** to replace `camera` with `cameras`. Replace the example sub-labels with names saved by Frigate.
+The `cameras` list combines events from both cameras. The sub-labels are vehicle names saved by Frigate.
 
 ```yaml
 type: custom:frigate-delivery-card
@@ -235,3 +206,7 @@ The card displays events through Home Assistant. Before sharing a dashboard or s
 Built on the [Frigate Home Assistant integration](https://github.com/blakeblackshear/frigate-hass-integration). Inspired by the [discussion about sub-label filtering in Advanced Camera Card](https://github.com/dermotduffy/advanced-camera-card/issues/2255).
 
 [MIT License](LICENSE)
+
+---
+
+[⭐ **Star Frigate Delivery Card on GitHub**](https://github.com/thomasgregg/frigate-delivery-card) to help other Home Assistant users find it.
