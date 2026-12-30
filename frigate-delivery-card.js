@@ -144,7 +144,7 @@ function localize(key, language, replacements = {}) {
     template
   );
 }
-const FDC_VERSION = "1.30.0-beta.1";
+const FDC_VERSION = "1.30.0-beta.2";
 const FDC_COLORS = {
   dhl: { bg: "#FFCC00", fg: "#D40511" },
   dpd: { bg: "#DC0032", fg: "#FFFFFF" },
@@ -585,8 +585,8 @@ class FrigateDeliveryCard extends HTMLElement {
     if (this._mid) clearTimeout(this._mid);
     this._stopClip();
     this._stopShow();
-    this._releaseVideo(this.shadowRoot?.querySelector(".lb video"));
-    this.shadowRoot?.querySelector(".lb")?.remove();
+    const lightbox = this.shadowRoot?.querySelector(".lb");
+    if (lightbox) this._closeLightbox(lightbox);
     this._poll = null;
     this._mid = null;
     this._booted = false;
@@ -850,7 +850,6 @@ class FrigateDeliveryCard extends HTMLElement {
         };
         play.replaceWith(back);
       } else {
-        video.classList.toggle("crop", this._cfg.fit_mode === "cover");
         play.remove();
       }
       container.querySelectorAll(".nav, .cap, .fs").forEach((el) => el.remove());
@@ -961,7 +960,7 @@ class FrigateDeliveryCard extends HTMLElement {
       .stage{position:relative;min-width:0;margin:clamp(7px,2cqi,10px) clamp(8px,2.4cqi,12px);border-radius:var(--ha-card-border-radius,12px);overflow:hidden;
         aspect-ratio:16/9;background:var(--secondary-background-color);cursor:pointer}
       .stage img{width:100%;height:100%;object-fit:cover;display:block}
-      .stage video{width:100%;height:100%;object-fit:${this._cfg.fit_mode};background:#000;display:block}
+      .stage video,.lb video{width:100%;height:100%;object-fit:${this._cfg.fit_mode};background:#000;display:block;cursor:default}
       .cap{position:absolute;z-index:1;inset-inline:0;bottom:0;min-width:0;padding:clamp(16px,4cqi,20px) clamp(10px,3cqi,14px) clamp(7px,2cqi,10px);color:#fff;font-size:clamp(12px,3.2cqi,14px);font-weight:500;
         background:linear-gradient(transparent,rgba(0,0,0,.72));display:flex;gap:8px;justify-content:space-between;align-items:baseline;pointer-events:none}
       .cap>span:last-child{min-width:0;max-width:58%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:end}
@@ -987,10 +986,9 @@ class FrigateDeliveryCard extends HTMLElement {
       ha-card.fixed-height .tl,ha-card.fixed-height .thumbs{flex:none;overflow-x:auto;overflow-y:hidden;overscroll-behavior-inline:contain}
       ha-card.fixed-height .stage{flex:1 1 auto;min-height:96px;aspect-ratio:auto}
       ha-card.fixed-height .empty{display:flex;flex:1 1 auto;min-height:0;align-items:center;justify-content:center;overflow:auto}
-      .lb{position:fixed;inset:0;background:rgba(0,0,0,.88);display:flex;align-items:center;justify-content:center;z-index:9999;cursor:zoom-out}
-      .lb img,.lb video{width:96%;height:96%;object-fit:contain;border-radius:6px}
-      .lb video{cursor:default}
-      .lb video.crop{width:min(96vw,170.6667vh);height:min(54vw,96vh);object-fit:cover;background:#000}
+      dialog{width:100%;height:100%;max-width:none;max-height:none;padding:0;border:0}
+      .lb{position:relative;height:100%;background:#000;display:flex;align-items:center;justify-content:center;cursor:zoom-out}
+      .lb img{width:100%;height:100%;object-fit:contain}
       .lb .playbtn{position:absolute;top:16px;inset-inline-end:16px}
       .lb .playbtn.lbplay{inset-inline-end:64px}
     </style><ha-card><div id="body"></div></ha-card>`;
@@ -1067,23 +1065,44 @@ class FrigateDeliveryCard extends HTMLElement {
     this._scheduleResizeCheck();
   }
   _closeLightbox(d) {
+    const dialog = d.parentElement;
+    dialog.onclose = null;
     this._releaseVideo(d.querySelector("video"));
-    d.remove();
-    this._startShow();
+    dialog.close();
+    dialog.remove();
+    if (this.isConnected) this._startShow();
   }
-  _lightbox(ev, count) {
+  async _lightbox(ev, count) {
     if (this.shadowRoot.querySelector(".lb")) return;
     this._stopShow();
+    const dialog = document.createElement("dialog");
+    dialog.setAttribute("aria-label", this._t("fullscreen"));
     const d = document.createElement("div");
     d.className = "lb";
-    d.setAttribute("role", "dialog");
-    d.setAttribute("aria-modal", "true");
+    dialog.onclose = () => this._closeLightbox(d);
     d.onclick = (e) => {
       e.stopPropagation();
       this._closeLightbox(d);
     };
     this._renderLightbox(d, ev, count);
-    this.shadowRoot.appendChild(d);
+    dialog.appendChild(d);
+    this.shadowRoot.appendChild(dialog);
+    dialog.showModal();
+    const onChange = (event) => {
+      if (event.target === d && d.isConnected && !this.shadowRoot.fullscreenElement && !document.webkitFullscreenElement) {
+        this._closeLightbox(d);
+      }
+    };
+    try {
+      if (d.requestFullscreen) {
+        d.addEventListener("fullscreenchange", onChange);
+        await d.requestFullscreen();
+      } else if (d.webkitRequestFullscreen) {
+        d.addEventListener("webkitfullscreenchange", onChange);
+        d.webkitRequestFullscreen();
+      }
+    } catch {
+    }
   }
   _renderLightbox(d, ev, count) {
     d.innerHTML = this._snapshot(ev);

@@ -130,13 +130,13 @@ describe("Frigate Delivery Card localization", () => {
       const root = card.shadowRoot!;
       (root.querySelector("#fs") as HTMLButtonElement).click();
       (root.querySelector(".lbplay") as HTMLButtonElement).click();
-      expect(root.querySelector(".lb video")?.classList.contains("crop")).toBe(fitMode === "cover");
+      expect(root.querySelector(".lb video")).not.toBeNull();
       (root.querySelector(".lbclose") as HTMLButtonElement).click();
       expect(root.querySelector(".lb")).toBeNull();
       (root.querySelector("#play") as HTMLButtonElement).click();
       expect(root.querySelector(".stage video")).not.toBeNull();
       expect(root.querySelector("style")?.textContent).toContain(
-        `object-fit:${fitMode === "cover" ? "cover" : "contain"};background:#000`
+        `.stage video,.lb video{width:100%;height:100%;object-fit:${fitMode === "cover" ? "cover" : "contain"};background:#000`
       );
       (root.querySelector("#play") as HTMLButtonElement).click();
       expect(root.querySelector(".stage > img")).not.toBeNull();
@@ -197,6 +197,67 @@ describe("Shared event navigation", () => {
     card.remove();
     vi.useRealTimers();
     vi.restoreAllMocks();
+  });
+
+  // happy-dom has native dialog handling but no Fullscreen API.
+  function mockFullscreen(request: () => Promise<void>) {
+    const stub = vi.fn(request);
+    const create = document.createElement.bind(document);
+    vi.spyOn(document, "createElement").mockImplementation((tag) => {
+      const el = create(tag);
+      if (tag === "div") el.requestFullscreen = stub;
+      return el;
+    });
+    return stub;
+  }
+
+  it("keeps one native fullscreen session across navigation and releases playback on browser exit", async () => {
+    const { root, click, snapshot } = await mount();
+    const request = mockFullscreen(async () => {});
+    click("#fs");
+    const viewer = root.querySelector<HTMLElement>(".lb")!;
+    expect(request.mock.contexts).toEqual([viewer]);
+    let active: Element | null = viewer;
+    Object.defineProperty(root, "fullscreenElement", { get: () => active });
+    viewer.dispatchEvent(new Event("fullscreenchange"));
+    click(".lb .next");
+    click(".lbplay");
+    const video = viewer.querySelector("video")!;
+    const pause = vi.spyOn(video, "pause");
+    active = video;
+    video.dispatchEvent(new Event("fullscreenchange", { bubbles: true }));
+    expect(root.querySelector(".lb")).toBe(viewer);
+    expect(request).toHaveBeenCalledTimes(1);
+    active = null;
+    viewer.dispatchEvent(new Event("fullscreenchange"));
+    expect(pause).toHaveBeenCalledOnce();
+    expect(root.querySelector("dialog")).toBeNull();
+    expect(snapshot(".stage")).toContain("/middle/");
+  });
+
+  it("keeps the native modal usable when fullscreen is denied and handles native dismissal", async () => {
+    const { root, click, snapshot } = await mount();
+    mockFullscreen(async () => { throw new TypeError("Denied"); });
+    click(".stage img");
+    await Promise.resolve();
+    const dialog = root.querySelector("dialog")!;
+    expect(dialog.open).toBe(true);
+    click(".lb .prev");
+    expect(snapshot(".lb")).toContain("/first/");
+    dialog.close();
+    await vi.waitFor(() => expect(root.querySelector("dialog")).toBeNull());
+    expect(snapshot(".stage")).toContain("/first/");
+  });
+
+  it("removes the modal when disconnected while a fullscreen request is pending", async () => {
+    const { root, click } = await mount({ slideshow: 2 });
+    let deny!: () => void;
+    mockFullscreen(() => new Promise((_, reject) => { deny = reject; }));
+    click("#fs");
+    card.remove();
+    deny();
+    await Promise.resolve();
+    expect(root.querySelector("dialog")).toBeNull();
   });
 
   it("uses the same localized controls, wraps within the filter and keeps the selected event on close", async () => {
