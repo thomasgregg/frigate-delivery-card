@@ -144,7 +144,7 @@ function localize(key, language, replacements = {}) {
     template
   );
 }
-const FDC_VERSION = "1.28.0";
+const FDC_VERSION = "1.29.0";
 const FDC_COLORS = {
   dhl: { bg: "#FFCC00", fg: "#D40511" },
   dpd: { bg: "#DC0032", fg: "#FFFFFF" },
@@ -584,6 +584,7 @@ class FrigateDeliveryCard extends HTMLElement {
     if (this._mid) clearTimeout(this._mid);
     this._stopClip();
     this._stopShow();
+    this.shadowRoot?.querySelector(".lb")?.remove();
     this._poll = null;
     this._mid = null;
     this._booted = false;
@@ -675,8 +676,7 @@ class FrigateDeliveryCard extends HTMLElement {
     if (s > 0)
       this._show = setInterval(() => {
         if (!this._hover && !this._playing && this._list().length > 1) {
-          this._idx = (this._idx + 1) % this._list().length;
-          this._render();
+          this._goTo(this._idx + 1);
         }
       }, s * 1e3);
   }
@@ -761,6 +761,32 @@ class FrigateDeliveryCard extends HTMLElement {
   }
   _list() {
     return this._filter ? this._events.filter((e) => e.co === this._filter) : this._events;
+  }
+  _goTo(index) {
+    const count = this._list().length;
+    if (!count) return;
+    this._idx = (index + count) % count;
+    this._stopClip();
+    this._render();
+  }
+  _addNavigation(container, count) {
+    if (count < 2) return;
+    for (const [direction, key, arrow, step] of [
+      ["prev", "previousEvent", "‹", -1],
+      ["next", "nextEvent", "›", 1]
+    ]) {
+      const button = document.createElement("button");
+      if (container.id === "stage") button.id = direction;
+      button.className = `nav ${direction}`;
+      button.title = this._t(key);
+      button.setAttribute("aria-label", button.title);
+      button.textContent = arrow;
+      button.onclick = (e) => {
+        e.stopPropagation();
+        this._goTo(this._idx + step);
+      };
+      container.appendChild(button);
+    }
   }
   _img(id) {
     return `/api/frigate/notifications/${id}/snapshot.jpg`;
@@ -847,6 +873,9 @@ class FrigateDeliveryCard extends HTMLElement {
     const c = FDC_COLORS[co];
     return c ? `background:${c.bg};color:${c.fg};border-color:${c.bg}` : `background:var(--secondary-background-color);color:var(--primary-text-color);border-color:var(--divider-color)`;
   }
+  _snapshot(ev) {
+    return `<img src="${escapeHtml(this._img(ev.id))}" alt="${escapeHtml(this._t("eventSnapshot", { company: this._companyLabel(ev.co) }))}" onerror="this.onerror=null;this.src='${escapeHtml(this._thumb(ev.id))}'">`;
+  }
   _build() {
     const r = this.attachShadow({ mode: "open" });
     r.innerHTML = `<style>
@@ -918,13 +947,19 @@ class FrigateDeliveryCard extends HTMLElement {
   _render() {
     const b = this.shadowRoot && this.shadowRoot.getElementById("body");
     if (!b) return;
+    const list = this._list();
+    if (this._idx >= list.length) this._idx = 0;
+    const lightbox = this.shadowRoot.querySelector(".lb");
+    if (lightbox?.querySelector("img")) {
+      if (list.length) this._renderLightbox(lightbox, list[this._idx], list.length);
+      else this._closeLightbox(lightbox);
+    }
     if (this._err) {
       b.innerHTML = `<div class="empty">${escapeHtml(this._err)}</div>`;
       this._scheduleResizeCheck();
       return;
     }
     const view = this._cfg.view;
-    const list = this._list();
     const rank = (x) => x === "other" ? 2 : x === "person" ? 1 : 0;
     const companies = [...new Set(this._events.map((e) => e.co))].sort((a, b2) => rank(a) - rank(b2));
     const chips = this._events.length && view !== "timeline" ? `<div class="chips">
@@ -936,16 +971,14 @@ class FrigateDeliveryCard extends HTMLElement {
     if (!list.length) {
       b.innerHTML = chips + `<div class="empty">${escapeHtml(this._emptyMessage())}</div>`;
     } else {
-      if (this._idx >= list.length) this._idx = 0;
       const ev = list[this._idx];
       const tl = view === "timeline" ? `<div class="tl">${list.map(
         (e, i) => `<button class="pill ${i === this._idx ? "on" : ""}" style="${this._badge(e.co)}" title="${escapeHtml(this._companyLabel(e.co))}" data-i="${i}">${i === this._idx ? "&#10003; " : ""}${this._when(e.t)}</button>`
       ).join("")}</div>` : "";
-      const media = this._playing === true ? `<video id="clipvid" controls autoplay playsinline></video>` : this._playing === "error" ? `<div class="cliperr">${escapeHtml(this._t("clipUnavailable"))}<br>${escapeHtml(this._t("clipRequiresRecord"))}</div>` : `<img src="${escapeHtml(this._img(ev.id))}" alt="${escapeHtml(this._t("eventSnapshot", { company: this._companyLabel(ev.co) }))}" onerror="this.onerror=null;this.src='${escapeHtml(this._thumb(ev.id))}'">`;
+      const media = this._playing === true ? `<video id="clipvid" controls autoplay playsinline></video>` : this._playing === "error" ? `<div class="cliperr">${escapeHtml(this._t("clipUnavailable"))}<br>${escapeHtml(this._t("clipRequiresRecord"))}</div>` : this._snapshot(ev);
       const stage = `
         <div class="stage" id="stage">
           ${media}
-          ${list.length > 1 && !this._playing ? `<button class="nav prev" id="prev" title="${escapeHtml(this._t("previousEvent"))}" aria-label="${escapeHtml(this._t("previousEvent"))}">&#8249;</button><button class="nav next" id="next" title="${escapeHtml(this._t("nextEvent"))}" aria-label="${escapeHtml(this._t("nextEvent"))}">&#8250;</button>` : ""}
           ${this._cfg.clips ? this._playing ? `<button class="playbtn" id="play" title="${escapeHtml(this._t("backToImage"))}" aria-label="${escapeHtml(this._t("backToImage"))}"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" fill="none"/></svg></button>` : `<button class="playbtn" id="play" title="${escapeHtml(this._t("playClip"))}" aria-label="${escapeHtml(this._t("playClip"))}"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M8 5v14l11-7z" fill="currentColor"/></svg></button>` : ""}
           ${this._playing ? "" : `<button class="playbtn fs" id="fs" title="${escapeHtml(this._t("fullscreen"))}" aria-label="${escapeHtml(this._t("fullscreen"))}"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" fill="none"/></svg></button>`}
           ${this._playing === true ? "" : `<div class="cap"><span class="badge" style="${this._badge(ev.co)}">${escapeHtml(this._companyLabel(ev.co))}</span><span>${escapeHtml(this._when(
@@ -956,27 +989,15 @@ class FrigateDeliveryCard extends HTMLElement {
         (e, i) => `<img src="${escapeHtml(this._img(e.id))}" class="${i === this._idx ? "on" : ""}" data-i="${i}" alt="${escapeHtml(this._t("eventThumbnail", { company: this._companyLabel(e.co) }))}" onerror="this.onerror=null;this.src='${escapeHtml(this._thumb(e.id))}'">`
       ).join("")}</div>` : "";
       b.innerHTML = chips + tl + stage + thumbs;
-      const go = (i) => {
-        this._idx = (i + list.length) % list.length;
-        this._stopClip();
-        this._render();
-      };
       const q = (s) => b.querySelector(s);
-      if (q("#prev")) q("#prev").onclick = (e) => {
-        e.stopPropagation();
-        go(this._idx - 1);
-      };
-      if (q("#next")) q("#next").onclick = (e) => {
-        e.stopPropagation();
-        go(this._idx + 1);
-      };
+      if (!this._playing) this._addNavigation(q("#stage"), list.length);
       if (q("#fs"))
         q("#fs").onclick = (e) => {
           e.stopPropagation();
-          this._lightbox(ev.id);
+          this._lightbox(ev, list.length);
         };
       const stageImg = q(".stage > img");
-      if (stageImg) stageImg.onclick = () => this._lightbox(ev.id);
+      if (stageImg) stageImg.onclick = () => this._lightbox(ev, list.length);
       if (q("#play"))
         q("#play").onclick = (e) => {
           e.stopPropagation();
@@ -999,8 +1020,7 @@ class FrigateDeliveryCard extends HTMLElement {
           this._render();
         };
       }
-      b.querySelectorAll(".thumbs img").forEach((el) => el.onclick = () => go(Number(el.dataset.i)));
-      b.querySelectorAll(".pill").forEach((el) => el.onclick = () => go(Number(el.dataset.i)));
+      b.querySelectorAll(".thumbs img, .pill").forEach((el) => el.onclick = () => this._goTo(Number(el.dataset.i)));
       const onPill = b.querySelector(".pill.on");
       if (onPill) onPill.scrollIntoView({ block: "nearest", inline: "nearest" });
     }
@@ -1015,26 +1035,35 @@ class FrigateDeliveryCard extends HTMLElement {
     );
     this._scheduleResizeCheck();
   }
-  _lightbox(id) {
+  _closeLightbox(d) {
+    d.remove();
+    this._startShow();
+  }
+  _lightbox(ev, count) {
+    if (this.shadowRoot.querySelector(".lb")) return;
+    this._stopShow();
     const d = document.createElement("div");
     d.className = "lb";
     d.setAttribute("role", "dialog");
     d.setAttribute("aria-modal", "true");
+    d.onclick = (e) => {
+      e.stopPropagation();
+      this._closeLightbox(d);
+    };
+    this._renderLightbox(d, ev, count);
+    this.shadowRoot.appendChild(d);
+  }
+  _renderLightbox(d, ev, count) {
     d.innerHTML = `
-      <img src="${escapeHtml(this._img(id))}" alt="" onerror="this.onerror=null;this.src='${escapeHtml(this._thumb(id))}'">
+      ${this._snapshot(ev)}
       ${this._cfg.clips ? `<button class="playbtn lbplay" title="${escapeHtml(this._t("playClip"))}" aria-label="${escapeHtml(this._t("playClip"))}"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M8 5v14l11-7z" fill="currentColor"/></svg></button>` : ""}
       <button class="playbtn lbclose" title="${escapeHtml(this._t("close"))}" aria-label="${escapeHtml(this._t("close"))}"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" fill="none"/></svg></button>`;
-    d.onclick = () => d.remove();
-    d.querySelector(".lbclose").onclick = (e) => {
-      e.stopPropagation();
-      d.remove();
-    };
+    this._addNavigation(d, count);
     const pb = d.querySelector(".lbplay");
     if (pb)
       pb.onclick = (e) => {
         e.stopPropagation();
-        const img = d.querySelector("img");
-        if (img) img.remove();
+        d.querySelectorAll("img, .nav").forEach((el) => el.remove());
         pb.remove();
         const v = document.createElement("video");
         v.classList.toggle("crop", this._cfg.fit_mode === "cover");
@@ -1052,11 +1081,10 @@ class FrigateDeliveryCard extends HTMLElement {
           );
         };
         d.insertBefore(v, d.querySelector(".lbclose"));
-        this._clipSrc(id).then((src) => {
+        this._clipSrc(ev.id).then((src) => {
           if (v.isConnected) v.src = src;
         });
       };
-    this.shadowRoot.appendChild(d);
   }
 }
 customElements.define("frigate-delivery-card", FrigateDeliveryCard);

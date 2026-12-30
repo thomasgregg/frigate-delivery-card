@@ -170,3 +170,116 @@ describe("Frigate Delivery Card localization", () => {
   });
 
 });
+
+describe("Shared event navigation", () => {
+  const events = [
+    { id: "latest", start_time: 300, sub_label: "dhl" },
+    { id: "middle", start_time: 200, sub_label: "ups" },
+    { id: "first", start_time: 100, sub_label: "dhl" },
+  ];
+  let card: CardElement;
+
+  async function mount(config: Record<string, unknown> = {}) {
+    const hass = makeHass("de");
+    hass.callWS.mockResolvedValue(events);
+    card = document.createElement("frigate-delivery-card") as CardElement;
+    card.setConfig({ camera: "entrance", slideshow: 0, ...config });
+    document.body.append(card);
+    card.hass = hass;
+    const root = card.shadowRoot!;
+    await vi.waitFor(() => expect(root.querySelector(".stage img")).not.toBeNull());
+    const click = (selector: string) => root.querySelector<HTMLElement>(selector)!.click();
+    const snapshot = (selector: string) => root.querySelector(selector + " > img")?.getAttribute("src");
+    return { hass, root, click, snapshot };
+  }
+
+  afterEach(() => {
+    card.remove();
+    vi.useRealTimers();
+  });
+
+  it("uses the same localized controls, wraps within the filter and keeps the selected event on close", async () => {
+    const { root, click, snapshot } = await mount();
+    click('.chip[data-co="dhl"]');
+    click(".stage img");
+    for (const selector of [".stage", ".lb"]) {
+      expect(root.querySelector(selector + " .nav.prev")?.getAttribute("aria-label")).toBe("Vorheriges Ereignis");
+      expect(root.querySelector(selector + " .nav.next")?.getAttribute("title")).toBe("Nächstes Ereignis");
+    }
+    click(".lb .prev");
+    expect(snapshot(".lb")).toContain("/first/");
+    click(".lb .next");
+    expect(snapshot(".lb")).toContain("/latest/");
+    click(".lb .next");
+    expect(snapshot(".lb")).toContain("/first/");
+    click(".lbclose");
+    expect(root.querySelector(".lb")).toBeNull();
+    expect(snapshot(".stage")).toContain("/first/");
+    expect(root.querySelector(".thumbs .on")?.getAttribute("src")).toBe(snapshot(".stage"));
+    click(".stage .next");
+    expect(snapshot(".stage")).toContain("/latest/");
+    click('.chip[data-co="ups"]');
+    click("#fs");
+    expect(root.querySelector(".nav")).toBeNull();
+  });
+
+  it("follows timeline order, pauses the slideshow and restarts it from the selected snapshot", async () => {
+    vi.useFakeTimers();
+    const { root, click, snapshot } = await mount({ view: "timeline", sort: "oldest", slideshow: 2, clips: false });
+    click(".pill[data-i='1']");
+    click("#fs");
+    expect(snapshot(".lb")).toContain("/middle/");
+    expect(root.querySelector(".lbplay")).toBeNull();
+    click(".lb .next");
+    await vi.advanceTimersByTimeAsync(8000);
+    expect(snapshot(".lb")).toContain("/latest/");
+    expect(root.querySelector(".pill.on")?.getAttribute("data-i")).toBe("2");
+    click(".lb img");
+    expect(root.querySelector(".lb")).toBeNull();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(snapshot(".stage")).toContain("/first/");
+  });
+
+  it("plays the new selection and keeps navigation hidden during playback, even across a refresh", async () => {
+    vi.useFakeTimers();
+    const { root, click } = await mount({ refresh: 2 });
+    click("#fs");
+    click(".lb .next");
+    click(".lbplay");
+    const video = root.querySelector<HTMLVideoElement>(".lb video");
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(video?.src).toContain("/middle/clip.mp4");
+    expect(root.querySelector(".lb video")).toBe(video);
+    expect(root.querySelector(".lb .nav")).toBeNull();
+    click(".lbclose");
+    click("#play");
+    expect(root.querySelector(".stage .nav")).toBeNull();
+    click("#play");
+    expect(root.querySelectorAll(".stage .nav")).toHaveLength(2);
+  });
+
+  it("keeps the selection by ID when events arrive and handles one or no remaining events", async () => {
+    vi.useFakeTimers();
+    const { hass, root, click, snapshot } = await mount({ refresh: 2 });
+    click("#fs");
+    hass.callWS.mockRejectedValueOnce(new Error("Temporary connection loss"));
+    await vi.advanceTimersByTimeAsync(2000);
+    click(".lb .next");
+    expect(snapshot(".lb")).toContain("/middle/");
+    click(".lb .prev");
+    const arrival = { id: "new", start_time: 400, sub_label: "dhl" };
+    hass.callWS.mockResolvedValue([arrival, ...events]);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(snapshot(".lb")).toContain("/latest/");
+    click(".lb .prev");
+    expect(snapshot(".lb")).toContain("/new/");
+    hass.callWS.mockResolvedValue([events[1]]);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(snapshot(".lb")).toContain("/middle/");
+    expect(root.querySelector(".nav")).toBeNull();
+    hass.callWS.mockResolvedValue([]);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(root.querySelector(".lb")).toBeNull();
+    expect(root.querySelector(".empty")).not.toBeNull();
+  });
+});
