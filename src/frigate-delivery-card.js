@@ -20,7 +20,7 @@ import {
   resolveLanguage,
 } from "./localize";
 
-const FDC_VERSION = "1.30.0-beta.14";
+const FDC_VERSION = "1.30.0-beta.15";
 
 /** Brand colors for well-known delivery sub_labels (bg / fg). */
 const FDC_COLORS = {
@@ -560,10 +560,10 @@ class FrigateDeliveryCard extends HTMLElement {
     return localize(key, this._language(), replacements);
   }
 
-  _companyLabel(company) {
-    if (company === "person") return this._t("personCategory");
-    if (company === "other") return this._t("otherCategory");
-    return company.replace(/_/g, " ");
+  _companyLabel({ co, label }) {
+    if (co === "person") return this._t("personCategory");
+    if (co === "other") return this._t("otherCategory");
+    return label;
   }
 
   _hasFixedGridRows() {
@@ -731,20 +731,19 @@ class FrigateDeliveryCard extends HTMLElement {
         }
       }
       const evs = raw
-        .map((e) => ({
-          id: e.id,
-          hasClip: e.has_clip !== false && e.has_clip !== 0,
-          camera: e.camera || (c.cameras ? (c.cameras.length === 1 ? c.cameras[0] : null) : c.camera),
-          co: e.__person
-            ? "person"
-            : e.__unrecognized
-            ? "other"
-            : String(Array.isArray(e.sub_label) ? e.sub_label[0] : e.sub_label || e.label || "")
-                .split(",")[0]
-                .trim()
-                .toLowerCase(),
-          t: e.start_time,
-        }))
+        .map((e) => {
+          const subLabel = Array.isArray(e.sub_label) ? e.sub_label[0] : e.sub_label;
+          const label = e.__person ? "person" : e.__unrecognized ? "other"
+            : String(subLabel || e.label || "").split(",")[0].trim();
+          return {
+            id: e.id,
+            hasClip: e.has_clip !== false && e.has_clip !== 0,
+            camera: e.camera || (c.cameras ? (c.cameras.length === 1 ? c.cameras[0] : null) : c.camera),
+            label,
+            co: label.toLowerCase(),
+            t: e.start_time,
+          };
+        })
         .filter((e) => e.id && e.co)
         .sort((a, b) => (c.sort === "oldest" ? a.t - b.t : b.t - a.t));
       const cur = this._list()[this._idx];
@@ -922,12 +921,15 @@ class FrigateDeliveryCard extends HTMLElement {
   }
 
   // Share HA's button sizing, pressed state and check icon across filters and the timeline.
-  _choice(co, label, selected, index) {
+  _choice(item, selected, index) {
+    const { co } = item;
     const timeline = index !== undefined;
+    const name = this._companyLabel(item);
+    const label = timeline ? this._when(item.t) : `${name} (${item.count})`;
     const brand = companyColors(co);
     const colors = brand ? `data-branded style="--wa-color-fill-normal:${brand.bg};--wa-color-on-normal:${brand.fg}"` : "";
     const data = timeline
-      ? `data-i="${index}" title="${escapeHtml(this._companyLabel(co))}"`
+      ? `data-i="${index}" title="${escapeHtml(name)}"`
       : `data-co="${escapeHtml(co)}"`;
     const kind = timeline ? "pill" : co ? "chip" : "chip all";
     const accent = selected && !brand;
@@ -938,7 +940,7 @@ class FrigateDeliveryCard extends HTMLElement {
   }
 
   _snapshot(ev, thumbnail = false, selected = false) {
-    const alt = this._t(thumbnail ? "eventThumbnail" : "eventSnapshot", { company: this._companyLabel(ev.co) });
+    const alt = this._t(thumbnail ? "eventThumbnail" : "eventSnapshot", { company: this._companyLabel(ev) });
     return `<img class="${selected ? "on" : ""}" data-fallback="${escapeHtml(this._thumb(ev.id))}" alt="${escapeHtml(alt)}" src="${escapeHtml(this._img(ev.id))}">`;
   }
 
@@ -948,19 +950,28 @@ class FrigateDeliveryCard extends HTMLElement {
       :host{display:block;width:100%;max-width:100%;min-width:0;height:100%;container-type:inline-size}
       *,*::before,*::after{box-sizing:border-box}
       ha-card{width:100%;max-width:100%;min-width:0;height:100%;overflow:hidden}
+      #body{--media-inset:var(--ha-space-4,16px)}
+      @media (max-width:600px){
+        #body{--media-inset:var(--ha-space-2,8px)}
+      }
+      #body:has(.chips,.tl){padding-block:var(--media-inset)}
       #body,#body>*{min-width:0}
-      .chips,.tl{display:flex;gap:var(--ha-space-1,4px);padding:var(--ha-space-2,8px) var(--ha-space-3,12px) 0}
+      .chips,.tl,.thumbs{display:flex;padding-inline:var(--media-inset);gap:var(--ha-space-1,4px)}
       .chips{flex-wrap:wrap}
-      .chip,.pill{min-width:0;max-width:100%;text-transform:uppercase;white-space:nowrap}
+      .chip,.pill{min-width:0;max-width:100%;white-space:nowrap}
       .pill{flex:none}
       ha-button[data-branded]{--button-color-fill-normal-hover:color-mix(in srgb,var(--wa-color-fill-normal),var(--wa-color-on-normal) 10%);
         --button-color-fill-normal-active:color-mix(in srgb,var(--wa-color-fill-normal),var(--wa-color-on-normal) 16%)}
-      .badge{min-width:0;max-width:48%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-transform:uppercase;font-weight:var(--ha-font-weight-bold,700);font-size:var(--ha-font-size-s,12px);
+      .badge{min-width:0;max-width:48%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:var(--ha-font-weight-bold,700);font-size:var(--ha-font-size-s,12px);
         border-radius:var(--ha-border-radius-pill,999px);padding:2px var(--ha-space-2,8px);border:1px solid transparent;flex:none}
-      .tl,.thumbs{flex:none}
-      .tl{overflow-x:auto;scrollbar-width:none}
-      .stage{position:relative;min-width:0;margin:clamp(7px,2cqi,10px) clamp(8px,2.4cqi,12px);border-radius:var(--ha-card-border-radius,12px);overflow:hidden;
+      /* Fade scrolling content inside the media gutters, as in HA's weather forecast. */
+      .thumbs,.tl,ha-card.fixed-height .chips{
+        flex:none;overflow-x:auto;overflow-y:hidden;scroll-padding-inline:var(--media-inset);
+        mask-image:linear-gradient(90deg,transparent,black var(--media-inset),black calc(100% - var(--media-inset)),transparent)}
+      .tl{scrollbar-width:none}
+      .stage{position:relative;min-width:0;margin:clamp(7px,2cqi,10px) var(--media-inset);border-radius:var(--ha-card-border-radius,12px);overflow:hidden;
         aspect-ratio:16/9;background:var(--secondary-background-color);cursor:pointer}
+      .stage:last-child{margin-bottom:0}
       .stage img{width:100%;height:100%;object-fit:cover;display:block}
       .cap{position:absolute;z-index:1;inset-inline:0;bottom:0;min-width:0;padding:clamp(16px,4cqi,20px) clamp(10px,3cqi,14px) clamp(7px,2cqi,10px);color:#fff;font-size:var(--ha-font-size-m,14px);font-weight:var(--ha-font-weight-medium,500);
         background:linear-gradient(transparent,rgba(0,0,0,.72));display:flex;gap:8px;justify-content:space-between;align-items:baseline;pointer-events:none}
@@ -988,17 +999,17 @@ class FrigateDeliveryCard extends HTMLElement {
       @container (width < 220px){
         .stage ha-icon-button{--edge:var(--ha-space-1,4px);--ha-icon-button-size:var(--ha-space-8,32px);--ha-icon-button-padding-inline:0}
       }
-      .thumbs{display:flex;min-width:0;gap:clamp(5px,1.6cqi,8px);overflow-x:auto;padding:0 clamp(8px,2.4cqi,12px) clamp(8px,2.4cqi,12px)}
+      .thumbs{gap:clamp(5px,1.6cqi,8px)}
       .thumbs button{background:none;border:none;padding:0;cursor:pointer;flex:none}
       .thumbs img{display:block;width:clamp(72px,22cqi,96px);height:clamp(40px,12.4cqi,54px);object-fit:cover;border-radius:var(--ha-border-radius-md,8px);opacity:.65;
         border:2px solid transparent}
       .thumbs img.on{opacity:1;border-color:var(--primary-color)}
       .empty{min-width:0;padding:var(--ha-space-6,24px) var(--ha-space-4,16px);text-align:center;color:var(--secondary-text-color);overflow-wrap:anywhere}
       ha-card.fixed-height{container-type:size}
-      ha-card.fixed-height #body{display:flex;flex-direction:column;width:100%;height:100%;min-width:0;min-height:0;overflow:hidden}
-      ha-card.fixed-height .chips{flex:none;flex-wrap:nowrap;overflow-x:auto;overflow-y:hidden;scrollbar-width:thin;overscroll-behavior-inline:contain}
+      ha-card.fixed-height #body{--media-inset:var(--ha-space-2,8px);display:flex;flex-direction:column;width:100%;height:100%;min-width:0;min-height:0;overflow:hidden}
+      ha-card.fixed-height .chips{flex-wrap:nowrap;scrollbar-width:thin}
       ha-card.fixed-height .chip{flex:0 0 auto;max-width:calc(100% - 16px)}
-      ha-card.fixed-height .tl,ha-card.fixed-height .thumbs{overflow-x:auto;overflow-y:hidden;overscroll-behavior-inline:contain}
+      ha-card.fixed-height :is(.chips,.tl,.thumbs){overscroll-behavior-inline:contain}
       ha-card.fixed-height .stage{flex:1 1 auto;min-height:96px;aspect-ratio:auto}
       ha-card.fixed-height .empty{display:flex;flex:1 1 auto;min-height:0;align-items:center;justify-content:center;overflow:auto}
       .lb{position:relative;width:100%;aspect-ratio:16/9;max-height:calc(90dvh - 112px);background:#000;display:grid;grid-template:100% / 100%;place-items:center}
@@ -1056,27 +1067,32 @@ class FrigateDeliveryCard extends HTMLElement {
     }
     const focused = this.shadowRoot.activeElement;
     const view = this._cfg.view;
-    const rank = (x) => (x === "other" ? 2 : x === "person" ? 1 : 0); // couriers, then PERSON, then OTHER
-    const companies = [...new Set(this._events.map((e) => e.co))].sort((a, b) => rank(a) - rank(b));
-    const filters = this._cfg.show_all === false ? companies : ["", ...companies];
-    const chips = this._events.length && view !== "timeline"
-      ? `<div class="chips">${filters.map((co) => {
-          const label = co ? this._companyLabel(co) : this._t("all");
-          const count = co ? this._events.filter((e) => e.co === co).length : this._events.length;
-          return this._choice(co, `${label} (${count})`, (this._filter || "") === co);
-        }).join("")}</div>`
-      : "";
+    let chips = "";
+    if (this._events.length && view !== "timeline") {
+      // Group case-insensitively and use the first spelling in display order for each filter.
+      const groups = new Map();
+      for (const { co, label } of this._events) {
+        if (!groups.has(co)) groups.set(co, { co, label, count: 0 });
+        groups.get(co).count++;
+      }
+      const rank = ({ co }) => (co === "other" ? 2 : co === "person" ? 1 : 0);
+      const filters = [...groups.values()].sort((a, b) => rank(a) - rank(b));
+      if (this._cfg.show_all !== false) filters.unshift({ co: "", label: this._t("all"), count: this._events.length });
+      chips = `<div class="chips">${filters.map((item) =>
+        this._choice(item, (this._filter || "") === item.co)
+      ).join("")}</div>`;
+    }
     if (!list.length) {
       b.innerHTML = chips + `<div class="empty">${escapeHtml(this._emptyMessage())}</div>`;
     } else {
       const ev = list[this._idx];
       const tl = view === "timeline"
-        ? `<div class="tl">${list.map((e, i) => this._choice(e.co, this._when(e.t), i === this._idx, i)).join("")}</div>`
+        ? `<div class="tl">${list.map((e, i) => this._choice(e, i === this._idx, i)).join("")}</div>`
         : "";
       const stage = `
         <div class="stage" id="stage">
           ${this._snapshot(ev)}
-          <div class="cap"><span class="badge" style="${this._badge(ev.co)}">${escapeHtml(this._companyLabel(ev.co))}</span><span>${escapeHtml(this._when(
+          <div class="cap"><span class="badge" style="${this._badge(ev.co)}">${escapeHtml(this._companyLabel(ev))}</span><span>${escapeHtml(this._when(
             ev.t
           ))} &#183; ${this._idx + 1}/${list.length}</span></div>
         </div>`;
@@ -1158,7 +1174,7 @@ class FrigateDeliveryCard extends HTMLElement {
   }
 
   _updateViewerHeader(ev) {
-    this._viewer.headerTitle = this._companyLabel(ev.co);
+    this._viewer.headerTitle = this._companyLabel(ev);
     this._viewer.headerSubtitle = [ev.camera, this._when(ev.t)].filter(Boolean).join(" · ");
   }
 

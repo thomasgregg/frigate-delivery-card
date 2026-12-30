@@ -208,11 +208,11 @@ describe("Shared event navigation", () => {
   ];
   let card: CardElement;
 
-  async function mount(config: Record<string, unknown> = {}) {
+  async function mount(config: Record<string, unknown> = {}, records: Record<string, unknown>[] = events) {
     const hass = makeHass("de");
     hass.callWS.mockImplementation(async (request) => request.type === "media_source/resolve_media"
       ? resolvedClip(request.media_content_id.split("/").pop())
-      : events);
+      : records);
     card = document.createElement("frigate-delivery-card") as CardElement;
     card.setConfig({ camera: "entrance", slideshow: 0, ...config });
     document.body.append(card);
@@ -295,6 +295,46 @@ describe("Shared event navigation", () => {
     }
   });
 
+  it("groups labels by lowercase key while preserving each event's Frigate spelling", async () => {
+    const { root, click } = await mount({}, [
+      { ...events[2], sub_label: "dhl" },
+      { ...events[1], sub_label: ["My_Courier & Co", 0.9] },
+      { ...events[0], sub_label: " DHL,second " },
+    ]);
+    const filter = '.chip[data-co="dhl"]';
+    expect(root.querySelectorAll(filter)).toHaveLength(1);
+    expect(root.querySelector(filter)?.textContent?.trim()).toBe("DHL (2)");
+    expect(root.querySelector(filter)?.getAttribute("style")).toContain("#FFCC00");
+    expect(root.querySelector('.chip[data-co="my_courier & co"]')?.textContent?.trim()).toBe("My_Courier & Co (1)");
+    expect(root.querySelector('.thumbs button[data-i="1"] img')?.getAttribute("alt")).toContain("My_Courier & Co");
+    expect(root.querySelector("style")?.textContent).not.toMatch(/text-transform:\s*uppercase/i);
+    click(filter);
+    expect(root.querySelectorAll(".thumbs button")).toHaveLength(2);
+    expect(root.querySelector(".badge")?.textContent).toBe("DHL");
+    click("#fs");
+    const dialog = root.querySelector<AdaptiveDialog>("ha-adaptive-dialog")!;
+    expect(dialog.headerTitle).toBe("DHL");
+    click(".lb .next");
+    expect(dialog.headerTitle).toBe("dhl");
+    expect(root.querySelector(".badge")?.textContent).toBe("dhl");
+    expect(root.querySelector(".lb img")?.getAttribute("alt")).toContain("dhl");
+  });
+
+  it("keeps the original fallback label in the timeline and localizes the built-in categories", async () => {
+    const { root, click, hass } = await mount({ view: "timeline", sub_labels: [] }, [
+      { id: "custom", start_time: 300, label: "My_Pickup" },
+      { id: "person", start_time: 200, label: "person" },
+      { id: "other", start_time: 100, label: "other" },
+    ]);
+    const titles = () => Array.from(root.querySelectorAll(".pill"), (pill) => pill.getAttribute("title"));
+    expect(titles()).toEqual(["My_Pickup", "Person", "Sonstige"]);
+    click('.pill[data-i="2"]');
+    expect(root.querySelector(".badge")?.textContent).toBe("Sonstige");
+    card.hass = { ...hass, locale: { ...hass.locale, language: "en" } };
+    expect(titles()).toEqual(["My_Pickup", "Person", "Other"]);
+    expect(root.querySelector(".badge")?.textContent).toBe("Other");
+  });
+
   it("uses native HA toggle buttons with one selected filter and a keyboard-accessible thumbnail", async () => {
     const { root, click, snapshot } = await mount();
     expect(root.querySelectorAll("ha-button.chip")).toHaveLength(3);
@@ -339,6 +379,34 @@ describe("Shared event navigation", () => {
     await vi.advanceTimersByTimeAsync(2000);
     expect(root.querySelector("ha-alert")).toBeNull();
     expect(root.querySelector(".stage img")).not.toBeNull();
+  });
+
+  it.each(["reel", "timeline"])("shares one outer vertical inset in %s at both heights", async (view) => {
+    const { root, click } = await mount({ view });
+    const style = (selector: string) => getComputedStyle(root.querySelector(selector)!);
+    const inset = () => style("#body").getPropertyValue("padding-block");
+    expect(inset()).toBe("16px");
+    expect(style(".chips,.tl").paddingTop || "0px").toBe("0px");
+    if (view === "reel") expect(style(".thumbs").paddingBottom || "0px").toBe("0px");
+    else expect(style(".stage").marginBottom).toBe("0px");
+    root.querySelector("ha-card")!.classList.add("fixed-height");
+    expect(inset()).toBe("8px");
+    click("#play");
+    expect(inset()).toBe("8px");
+  });
+
+  it.each(["reel", "timeline"])("fades scrolling rows in %s while leaving wrapped filters clear", async (view) => {
+    const { root } = await mount({ view });
+    const rules = Array.from(root.querySelector("style")!.sheet!.cssRules)
+      .filter((rule): rule is CSSStyleRule => "selectorText" in rule);
+    const fade = rules.find(rule => rule.style.getPropertyValue("mask-image").includes("linear-gradient"))!;
+    const fades = (selector: string) => Array.from(root.querySelectorAll(fade.selectorText)).includes(root.querySelector(selector)!);
+    const row = view === "reel" ? ".thumbs" : ".tl";
+    expect(fades(row)).toBe(true);
+    if (view === "reel") expect(fades(".chips")).toBe(false);
+    root.querySelector("ha-card")!.classList.add("fixed-height");
+    expect(fades(row)).toBe(true);
+    if (view === "reel") expect(fades(".chips")).toBe(true);
   });
 
   it("uses HA buttons and icons for every floating control on both snapshots", async () => {
