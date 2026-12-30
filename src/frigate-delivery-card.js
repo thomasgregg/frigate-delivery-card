@@ -20,7 +20,7 @@ import {
   resolveLanguage,
 } from "./localize";
 
-const FDC_VERSION = "1.30.0-beta.18";
+const FDC_VERSION = "1.30.0";
 
 /** Brand colors for well-known delivery sub_labels (bg / fg). */
 const FDC_COLORS = {

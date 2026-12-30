@@ -19,6 +19,6 @@ if (/[\p{Extended_Pictographic}\p{Regional_Indicator}\u20e3]|:[a-z0-9_+-]+:/iu.t
   throw new Error("The shared GitHub star request supplies the only emoji.");
 }
 
-const footer = "Has the card earned a spot on your dashboard? [⭐ **Star Frigate Delivery Card on GitHub**](https://github.com/thomasgregg/frigate-delivery-card)";
+const footer = "**Enjoying Frigate Delivery Card?**\n\n[⭐ **Give it a star on GitHub**](https://github.com/thomasgregg/frigate-delivery-card) — it helps other Home Assistant users discover the card and supports its continued development.";
 const body = notes + "\n\n---\n\n" + footer;
 console.log(JSON.stringify({ name, body }));
