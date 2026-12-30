@@ -20,7 +20,7 @@ import {
   resolveLanguage,
 } from "./localize";
 
-const FDC_VERSION = "1.30.0-beta.10";
+const FDC_VERSION = "1.30.0-beta.11";
 
 /** Brand colors for well-known delivery sub_labels (bg / fg). */
 const FDC_COLORS = {
@@ -885,6 +885,7 @@ class FrigateDeliveryCard extends HTMLElement {
       player.url = media.url;
     } catch {
       if (!player.isConnected) return;
+      this._stopVideoResize();
       player.replaceWith(this._errorAlert(this._t("clipUnavailable")));
     }
   }
@@ -1003,13 +1004,15 @@ class FrigateDeliveryCard extends HTMLElement {
       ha-card.fixed-height .stage{flex:1 1 auto;min-height:96px;aspect-ratio:auto}
       ha-card.fixed-height .empty{display:flex;flex:1 1 auto;min-height:0;align-items:center;justify-content:center;overflow:auto}
       .lb{position:relative;width:100%;aspect-ratio:16/9;max-height:calc(90dvh - 112px);background:#000;display:grid;grid-template:100% / 100%;place-items:center}
-      .lb img,ha-hls-player{width:100%;height:100%;min-height:0;min-width:0;object-fit:contain}
+      .lb img{width:100%;height:100%;min-height:0;min-width:0;object-fit:contain}
+      /* Let HA size the player from the clip. Only cap it at the available viewer height. */
+      .lb ha-hls-player{width:100%;--video-max-height:100cqh}
+      .lb ha-hls-player.cover{height:100%}
       /* Same sheet and safe area as HA More Info. The drawer owns the header and bottom inset. */
       ha-adaptive-dialog[flexcontent]{
         --ha-bottom-sheet-height:calc(100dvh - max(var(--safe-area-inset-top,0px),48px));
         --ha-bottom-sheet-max-height:var(--ha-bottom-sheet-height);
         --dialog-content-padding:0;
-        --video-max-height:100%;
       }
       ha-adaptive-dialog[flexcontent] .lb{flex:1;min-height:0;max-height:none;aspect-ratio:auto}
       /* Keep Play on the picture even when the sheet is taller than the snapshot. */
@@ -1183,11 +1186,12 @@ class FrigateDeliveryCard extends HTMLElement {
     const player = document.createElement("ha-hls-player");
     player.posterUrl = poster;
     player.fitMode = this._cfg.fit_mode;
+    if (player.fitMode === "cover") player.classList.add("cover");
     frame.appendChild(player);
     this._syncNavigation(frame, count);
     if (typeof ResizeObserver !== "undefined") {
       this._videoResize = new ResizeObserver(([entry]) => {
-        if (!frame.isConnected) return;
+        if (!player.isConnected) return;
         // Leave room for native seek controls and the bottom scrubber on small videos.
         const { width, height } = entry.contentRect;
         const compact = width < 360 || height < 202;
@@ -1195,7 +1199,7 @@ class FrigateDeliveryCard extends HTMLElement {
         frame.classList.toggle("compact", compact);
         this._syncNavigation(frame, this._list().length);
       });
-      this._videoResize.observe(frame);
+      this._videoResize.observe(player);
     }
     this._loadClip(player, ev);
   }

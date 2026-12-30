@@ -162,10 +162,12 @@ describe("Frigate Delivery Card localization", () => {
       (root.querySelector(".lb .play") as HTMLButtonElement).click();
       const expected = fitMode === "cover" ? "cover" : "contain";
       expect(root.querySelector<HlsPlayer>(".lb ha-hls-player")?.fitMode).toBe(expected);
+      expect(Boolean(root.querySelector(".lb ha-hls-player.cover"))).toBe(expected === "cover");
       dismiss(root);
       expect(root.querySelector(".lb")).toBeNull();
       root.querySelector<HTMLElement>("#play")!.click();
       expect(root.querySelector<HlsPlayer>(".lb ha-hls-player")?.fitMode).toBe(expected);
+      expect(Boolean(root.querySelector(".lb ha-hls-player.cover"))).toBe(expected === "cover");
       expect(root.querySelector(".stage > img")).not.toBeNull();
     }
   );
@@ -356,13 +358,17 @@ describe("Shared event navigation", () => {
     const { root, click } = await mount();
     let resize!: (entries: { contentRect: { width: number; height: number } }[]) => void;
     const disconnect = vi.fn();
+    const observe = vi.fn();
     vi.stubGlobal("ResizeObserver", class {
       constructor(cb: typeof resize) { resize = cb; }
-      observe() {}
+      observe = observe;
       disconnect = disconnect;
     });
     click("#play");
     const player = root.querySelector("ha-hls-player");
+    expect(observe).toHaveBeenCalledWith(player);
+    resize([{ contentRect: { width: 440, height: 165 } }]);
+    expect(root.querySelectorAll('[slot="headerActionItems"].nav')).toHaveLength(2);
     resize([{ contentRect: { width: 320, height: 180 } }]);
     expect(root.querySelectorAll('[slot="headerActionItems"].nav')).toHaveLength(2);
     expect(root.querySelector(".lb .nav")).toBeNull();
@@ -444,6 +450,19 @@ describe("Shared event navigation", () => {
     click(".lb .prev");
     expect(video?.isConnected).toBe(false);
     expect(root.querySelector(".lb img")?.getAttribute("src")).toContain("/latest/");
+  });
+
+  it.each(["bottom-sheet", "dialog"])("leaves player height and aspect ratio to HA in %s", async (mode) => {
+    const { root, click } = await mount();
+    vi.spyOn(AdaptiveDialog.prototype, "mode", "get").mockReturnValue(mode);
+    click("#play");
+    const player = root.querySelector<HlsPlayer>("ha-hls-player")!;
+    expect(player.hasAttribute("aspect-ratio")).toBe(false);
+    expect(player).not.toHaveProperty("aspectRatio");
+    const rules = Array.from(root.querySelector("style")!.sheet!.cssRules)
+      .filter((rule): rule is CSSStyleRule => "selectorText" in rule && player.matches(String(rule.selectorText)));
+    expect(rules.some(rule => rule.style.getPropertyValue("--video-max-height") === "100cqh")).toBe(true);
+    expect(rules.some(rule => rule.style.height || rule.style.aspectRatio)).toBe(false);
   });
 
   it.each(["card", "viewer"])("uses a single native player with the visible poster in %s", async (mode) => {
