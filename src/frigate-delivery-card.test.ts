@@ -196,6 +196,7 @@ describe("Shared event navigation", () => {
   afterEach(() => {
     card.remove();
     vi.useRealTimers();
+    vi.restoreAllMocks();
   });
 
   it("uses the same localized controls, wraps within the filter and keeps the selected event on close", async () => {
@@ -256,6 +257,98 @@ describe("Shared event navigation", () => {
     expect(root.querySelector(".stage .nav")).toBeNull();
     click("#play");
     expect(root.querySelectorAll(".stage .nav")).toHaveLength(2);
+  });
+
+  it.each(["inline", "fullscreen"])("uses a single native player with the visible poster in %s", async (mode) => {
+    const { root, click } = await mount();
+    const fullscreen = mode === "fullscreen";
+    if (fullscreen) click("#fs");
+    const area = fullscreen ? ".lb" : ".stage";
+    const image = root.querySelector<HTMLImageElement>(area + " img")!;
+    image.src = "/api/frigate/notifications/latest/thumbnail.jpg";
+    const play = fullscreen ? ".lbplay" : "#play";
+    expect(root.querySelector(play + " ha-icon")?.getAttribute("icon")).toBe("mdi:play");
+    click(play);
+    const video = root.querySelector<HTMLVideoElement>(area + " video")!;
+    expect(root.querySelectorAll("video")).toHaveLength(1);
+    expect(video.poster).toBe(image.src);
+    expect(video.controls && video.autoplay && video.playsInline).toBe(true);
+    expect(video.src).toContain("/latest/clip.mp4");
+    video.click();
+    expect(video.isConnected).toBe(true);
+    click(fullscreen ? ".lbclose" : "#play");
+    expect(video.isConnected).toBe(false);
+    expect(video.hasAttribute("src")).toBe(false);
+  });
+
+  it("falls back to MP4 only once and keeps the selected poster and controls", async () => {
+    vi.spyOn(HTMLVideoElement.prototype, "canPlayType").mockReturnValue("maybe");
+    const { root, hass, click } = await mount();
+    hass.callWS.mockResolvedValueOnce({ path: "/playlist.m3u8" });
+    click("#fs");
+    click(".lb .next");
+    click(".lbplay");
+    const video = root.querySelector<HTMLVideoElement>(".lb video")!;
+    await vi.waitFor(() => expect(video.src).toContain("playlist.m3u8"));
+    expect(hass.callWS).toHaveBeenLastCalledWith(expect.objectContaining({
+      type: "auth/sign_path", path: "/api/frigate/vod/event/middle/index.m3u8",
+    }));
+    video.dispatchEvent(new Event("error"));
+    expect(root.querySelector(".lb video")).toBe(video);
+    expect(video.poster).toContain("/middle/snapshot.jpg");
+    expect(video.src).toContain("/middle/clip.mp4");
+    video.dispatchEvent(new Event("error"));
+    expect(root.querySelector(".lb video")).toBeNull();
+    expect(root.querySelector(".lb ha-alert")?.getAttribute("alert-type")).toBe("error");
+    click(".lbclose");
+    expect(root.querySelector(".stage img")?.getAttribute("src")).toContain("/middle/");
+  });
+
+  it("does not restart a clip after the first frame or a language change", async () => {
+    vi.spyOn(HTMLVideoElement.prototype, "canPlayType").mockReturnValue("probably");
+    const { root, hass, click } = await mount();
+    hass.callWS.mockResolvedValueOnce({ path: "/playlist.m3u8" });
+    click("#play");
+    const video = root.querySelector<HTMLVideoElement>("#clipvid")!;
+    await vi.waitFor(() => expect(video.src).toContain("playlist.m3u8"));
+    video.dispatchEvent(new Event("loadeddata"));
+    card.hass = makeHass("en");
+    expect(root.querySelector("#clipvid")).toBe(video);
+    video.dispatchEvent(new Event("error"));
+    expect(root.querySelector(".stage ha-alert")).not.toBeNull();
+    expect(video.hasAttribute("src")).toBe(false);
+    click("#play");
+    expect(root.querySelector(".stage img")).not.toBeNull();
+  });
+
+  it("uses MP4 when playlist signing fails", async () => {
+    vi.spyOn(HTMLVideoElement.prototype, "canPlayType").mockReturnValue("maybe");
+    const { root, hass, click } = await mount();
+    hass.callWS.mockRejectedValueOnce(new Error("Playlist unavailable"));
+    click("#play");
+    await vi.waitFor(() => expect(root.querySelector<HTMLVideoElement>("#clipvid")?.src).toContain("/latest/clip.mp4"));
+  });
+
+  it("ignores a late playlist when fullscreen closes and another event starts", async () => {
+    vi.spyOn(HTMLVideoElement.prototype, "canPlayType").mockReturnValue("probably");
+    const { root, hass, click } = await mount();
+    let finish!: (value: { path: string }) => void;
+    const pending = new Promise<{ path: string }>((resolve) => { finish = resolve; });
+    hass.callWS.mockReturnValueOnce(pending).mockResolvedValueOnce({ path: "/second.m3u8" });
+    click("#fs");
+    click(".lbplay");
+    const old = root.querySelector<HTMLVideoElement>(".lb video")!;
+    expect(old.poster).toContain("/latest/snapshot.jpg");
+    click(".lbclose");
+    click(".stage .next");
+    click("#play");
+    finish({ path: "/old.m3u8" });
+    await pending;
+    const current = root.querySelector<HTMLVideoElement>("#clipvid")!;
+    expect(old.hasAttribute("src")).toBe(false);
+    expect(current.src).toContain("/second.m3u8");
+    card.remove();
+    expect(current.hasAttribute("src")).toBe(false);
   });
 
   it("keeps the selection by ID when events arrive and handles one or no remaining events", async () => {

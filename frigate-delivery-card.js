@@ -144,7 +144,7 @@ function localize(key, language, replacements = {}) {
     template
   );
 }
-const FDC_VERSION = "1.29.0";
+const FDC_VERSION = "1.30.0-beta.1";
 const FDC_COLORS = {
   dhl: { bg: "#FFCC00", fg: "#D40511" },
   dpd: { bg: "#DC0032", fg: "#FFFFFF" },
@@ -515,8 +515,9 @@ class FrigateDeliveryCard extends HTMLElement {
       this._idx = 0;
       this._filter = null;
       this._hover = false;
-      this._playing = false;
-      this._clipFor = null;
+      this._stopClip();
+      const lightbox = this.shadowRoot?.querySelector(".lb");
+      if (lightbox) this._closeLightbox(lightbox);
     }
     if (this.shadowRoot) {
       const card = this.shadowRoot.querySelector("ha-card");
@@ -584,6 +585,7 @@ class FrigateDeliveryCard extends HTMLElement {
     if (this._mid) clearTimeout(this._mid);
     this._stopClip();
     this._stopShow();
+    this._releaseVideo(this.shadowRoot?.querySelector(".lb video"));
     this.shadowRoot?.querySelector(".lb")?.remove();
     this._poll = null;
     this._mid = null;
@@ -757,7 +759,7 @@ class FrigateDeliveryCard extends HTMLElement {
       this._err = e && e.message || this._t("queryFailed");
     }
     this._loaded = true;
-    if (!this._playing) this._render();
+    this._render();
   }
   _list() {
     return this._filter ? this._events.filter((e) => e.co === this._filter) : this._events;
@@ -795,42 +797,100 @@ class FrigateDeliveryCard extends HTMLElement {
   _thumb(id) {
     return `/api/frigate/notifications/${id}/thumbnail.jpg`;
   }
-  /** Inline playback of the full-quality clip as a plain progressive stream -
-   *  starts within a couple of seconds and plays at full resolution. The
-   *  scrubber only covers what has buffered so far; that's the honest trade-off
-   *  of progressive streaming through the HA proxy (no range-request support). */
-  _startClip(id) {
-    this._stopClip();
-    this._clipFor = id;
-    this._playing = true;
-    this._render();
-  }
   _stopClip() {
-    this._clipFor = null;
+    const video = this.shadowRoot?.querySelector("#clipvid");
+    this._releaseVideo(video);
+    video?.remove();
     this._playing = false;
   }
-  _clip(id) {
-    return `/api/frigate/notifications/${id}/clip.mp4`;
+  _releaseVideo(video) {
+    if (!video) return;
+    video.onerror = null;
+    video.onloadeddata = null;
+    video.pause();
+    video.removeAttribute("src");
+    video.load();
   }
-  /** Pick the right clip source for this browser. Safari/iOS (incl. the HA
-   *  companion app) refuses progressive MP4 from servers without range-request
-   *  support - which the HA proxy lacks - but plays Frigate's HLS VOD natively.
-   *  Everything else streams the MP4 directly. The HLS playlist path is signed
-   *  via auth/sign_path; the Frigate integration pre-signs every segment URL. */
-  async _clipSrc(id) {
-    const probe = document.createElement("video");
-    if (probe.canPlayType("application/vnd.apple.mpegurl")) {
+  _mediaButton(action, icon, className = "") {
+    const button = document.createElement("button");
+    button.className = className ? `playbtn ${className}` : "playbtn";
+    button.title = this._t(action);
+    button.setAttribute("aria-label", button.title);
+    const glyph = document.createElement("ha-icon");
+    glyph.setAttribute("icon", `mdi:${icon}`);
+    glyph.setAttribute("aria-hidden", "true");
+    button.appendChild(glyph);
+    return button;
+  }
+  _addPlayback(container, ev) {
+    if (!this._cfg.clips) return;
+    const inline = container.id === "stage";
+    const play = this._mediaButton("playClip", "play", inline ? "" : "lbplay");
+    if (inline) play.id = "play";
+    container.appendChild(play);
+    play.onclick = (event) => {
+      event.stopPropagation();
+      const image = container.querySelector("img");
+      if (!image) return;
+      const video = document.createElement("video");
+      video.controls = true;
+      video.autoplay = true;
+      video.playsInline = true;
+      video.poster = image.currentSrc || image.src;
+      video.onclick = (e) => e.stopPropagation();
+      if (inline) {
+        this._playing = true;
+        video.id = "clipvid";
+        const back = this._mediaButton("backToImage", "close");
+        back.id = "play";
+        back.onclick = (e) => {
+          e.stopPropagation();
+          this._stopClip();
+          this._render();
+        };
+        play.replaceWith(back);
+      } else {
+        video.classList.toggle("crop", this._cfg.fit_mode === "cover");
+        play.remove();
+      }
+      container.querySelectorAll(".nav, .cap, .fs").forEach((el) => el.remove());
+      image.replaceWith(video);
+      this._loadClip(video, ev.id);
+    };
+  }
+  // Keep the same player and controls when falling back from native HLS to MP4.
+  async _loadClip(video, id) {
+    const mp4 = `/api/frigate/notifications/${id}/clip.mp4`;
+    let playlist;
+    if (video.canPlayType("application/vnd.apple.mpegurl")) {
       try {
         const signed = await this._hass.callWS({
           type: "auth/sign_path",
           path: `/api/frigate/vod/event/${id}/index.m3u8`,
           expires: 3600
         });
-        return signed.path;
-      } catch (e) {
+        playlist = signed.path;
+      } catch {
       }
     }
-    return this._clip(id);
+    if (!video.isConnected) return;
+    video.onloadeddata = () => {
+      playlist = null;
+    };
+    video.onerror = () => {
+      if (!video.isConnected) return;
+      if (playlist) {
+        playlist = null;
+        video.src = mp4;
+        return;
+      }
+      this._releaseVideo(video);
+      const alert = document.createElement("ha-alert");
+      alert.setAttribute("alert-type", "error");
+      alert.textContent = this._t("clipUnavailable") + " " + this._t("clipRequiresRecord");
+      video.replaceWith(alert);
+    };
+    video.src = playlist || mp4;
   }
   _when(t) {
     const d = new Date(t * 1e3);
@@ -902,8 +962,6 @@ class FrigateDeliveryCard extends HTMLElement {
         aspect-ratio:16/9;background:var(--secondary-background-color);cursor:pointer}
       .stage img{width:100%;height:100%;object-fit:cover;display:block}
       .stage video{width:100%;height:100%;object-fit:${this._cfg.fit_mode};background:#000;display:block}
-      .cliperr{display:flex;align-items:center;justify-content:center;width:100%;height:100%;min-width:0;min-height:0;
-        color:#fff;background:#000;font-size:clamp(12px,3cqi,14px);padding:clamp(12px,4cqi,20px);text-align:center;line-height:1.5;overflow:auto}
       .cap{position:absolute;z-index:1;inset-inline:0;bottom:0;min-width:0;padding:clamp(16px,4cqi,20px) clamp(10px,3cqi,14px) clamp(7px,2cqi,10px);color:#fff;font-size:clamp(12px,3.2cqi,14px);font-weight:500;
         background:linear-gradient(transparent,rgba(0,0,0,.72));display:flex;gap:8px;justify-content:space-between;align-items:baseline;pointer-events:none}
       .cap>span:last-child{min-width:0;max-width:58%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:end}
@@ -916,9 +974,7 @@ class FrigateDeliveryCard extends HTMLElement {
         background:rgba(0,0,0,.5);color:#fff;border:0;cursor:pointer;padding:0;line-height:0;
         display:flex;align-items:center;justify-content:center;transition:background .15s ease;touch-action:manipulation}
       .playbtn:hover{background:rgba(0,0,0,.78)}
-      .playbtn svg{display:block;margin-left:2px}
       .playbtn.fs{inset-inline-end:clamp(50px,12cqi,58px)}
-      .playbtn.fs svg{margin-left:0}
       .thumbs{display:flex;min-width:0;gap:clamp(5px,1.6cqi,8px);overflow-x:auto;padding:0 clamp(8px,2.4cqi,12px) clamp(8px,2.4cqi,12px)}
       .thumbs img{width:clamp(72px,22cqi,96px);height:clamp(40px,12.4cqi,54px);object-fit:cover;border-radius:clamp(6px,1.8cqi,8px);cursor:pointer;opacity:.65;flex:none;
         border:2px solid transparent}
@@ -932,10 +988,9 @@ class FrigateDeliveryCard extends HTMLElement {
       ha-card.fixed-height .stage{flex:1 1 auto;min-height:96px;aspect-ratio:auto}
       ha-card.fixed-height .empty{display:flex;flex:1 1 auto;min-height:0;align-items:center;justify-content:center;overflow:auto}
       .lb{position:fixed;inset:0;background:rgba(0,0,0,.88);display:flex;align-items:center;justify-content:center;z-index:9999;cursor:zoom-out}
-      .lb img{max-width:96vw;max-height:96vh;border-radius:6px}
-      .lb video{max-width:96vw;max-height:96vh;border-radius:6px;cursor:default}
+      .lb img,.lb video{width:96%;height:96%;object-fit:contain;border-radius:6px}
+      .lb video{cursor:default}
       .lb video.crop{width:min(96vw,170.6667vh);height:min(54vw,96vh);object-fit:cover;background:#000}
-      .lbmsg{color:#fff;text-align:center;font-size:14px;line-height:1.7;padding:24px;max-width:420px}
       .lb .playbtn{position:absolute;top:16px;inset-inline-end:16px}
       .lb .playbtn.lbplay{inset-inline-end:64px}
     </style><ha-card><div id="body"></div></ha-card>`;
@@ -946,7 +1001,7 @@ class FrigateDeliveryCard extends HTMLElement {
   }
   _render() {
     const b = this.shadowRoot && this.shadowRoot.getElementById("body");
-    if (!b) return;
+    if (!b || this._playing) return;
     const list = this._list();
     if (this._idx >= list.length) this._idx = 0;
     const lightbox = this.shadowRoot.querySelector(".lb");
@@ -975,51 +1030,27 @@ class FrigateDeliveryCard extends HTMLElement {
       const tl = view === "timeline" ? `<div class="tl">${list.map(
         (e, i) => `<button class="pill ${i === this._idx ? "on" : ""}" style="${this._badge(e.co)}" title="${escapeHtml(this._companyLabel(e.co))}" data-i="${i}">${i === this._idx ? "&#10003; " : ""}${this._when(e.t)}</button>`
       ).join("")}</div>` : "";
-      const media = this._playing === true ? `<video id="clipvid" controls autoplay playsinline></video>` : this._playing === "error" ? `<div class="cliperr">${escapeHtml(this._t("clipUnavailable"))}<br>${escapeHtml(this._t("clipRequiresRecord"))}</div>` : this._snapshot(ev);
       const stage = `
         <div class="stage" id="stage">
-          ${media}
-          ${this._cfg.clips ? this._playing ? `<button class="playbtn" id="play" title="${escapeHtml(this._t("backToImage"))}" aria-label="${escapeHtml(this._t("backToImage"))}"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" fill="none"/></svg></button>` : `<button class="playbtn" id="play" title="${escapeHtml(this._t("playClip"))}" aria-label="${escapeHtml(this._t("playClip"))}"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M8 5v14l11-7z" fill="currentColor"/></svg></button>` : ""}
-          ${this._playing ? "" : `<button class="playbtn fs" id="fs" title="${escapeHtml(this._t("fullscreen"))}" aria-label="${escapeHtml(this._t("fullscreen"))}"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" fill="none"/></svg></button>`}
-          ${this._playing === true ? "" : `<div class="cap"><span class="badge" style="${this._badge(ev.co)}">${escapeHtml(this._companyLabel(ev.co))}</span><span>${escapeHtml(this._when(
+          ${this._snapshot(ev)}
+          <div class="cap"><span class="badge" style="${this._badge(ev.co)}">${escapeHtml(this._companyLabel(ev.co))}</span><span>${escapeHtml(this._when(
         ev.t
-      ))} &#183; ${this._idx + 1}/${list.length}</span></div>`}
+      ))} &#183; ${this._idx + 1}/${list.length}</span></div>
         </div>`;
       const thumbs = view === "reel" ? `<div class="thumbs">${list.map(
         (e, i) => `<img src="${escapeHtml(this._img(e.id))}" class="${i === this._idx ? "on" : ""}" data-i="${i}" alt="${escapeHtml(this._t("eventThumbnail", { company: this._companyLabel(e.co) }))}" onerror="this.onerror=null;this.src='${escapeHtml(this._thumb(e.id))}'">`
       ).join("")}</div>` : "";
       b.innerHTML = chips + tl + stage + thumbs;
-      const q = (s) => b.querySelector(s);
-      if (!this._playing) this._addNavigation(q("#stage"), list.length);
-      if (q("#fs"))
-        q("#fs").onclick = (e) => {
-          e.stopPropagation();
-          this._lightbox(ev, list.length);
-        };
-      const stageImg = q(".stage > img");
-      if (stageImg) stageImg.onclick = () => this._lightbox(ev, list.length);
-      if (q("#play"))
-        q("#play").onclick = (e) => {
-          e.stopPropagation();
-          if (this._playing) {
-            this._stopClip();
-            this._render();
-          } else {
-            this._startClip(ev.id);
-          }
-        };
-      const vid = q("#clipvid");
-      if (vid) {
-        this._clipSrc(ev.id).then((src) => {
-          if (this._playing === true && this._clipFor === ev.id && vid.isConnected) vid.src = src;
-        });
-        vid.onerror = () => {
-          if (!vid.src) return;
-          this._stopClip();
-          this._playing = "error";
-          this._render();
-        };
-      }
+      const frame = b.querySelector("#stage");
+      this._addNavigation(frame, list.length);
+      this._addPlayback(frame, ev);
+      const fullscreen = this._mediaButton("fullscreen", "fullscreen", "fs");
+      fullscreen.id = "fs";
+      frame.appendChild(fullscreen);
+      fullscreen.onclick = frame.querySelector("img").onclick = (event) => {
+        event.stopPropagation();
+        this._lightbox(ev, list.length);
+      };
       b.querySelectorAll(".thumbs img, .pill").forEach((el) => el.onclick = () => this._goTo(Number(el.dataset.i)));
       const onPill = b.querySelector(".pill.on");
       if (onPill) onPill.scrollIntoView({ block: "nearest", inline: "nearest" });
@@ -1036,6 +1067,7 @@ class FrigateDeliveryCard extends HTMLElement {
     this._scheduleResizeCheck();
   }
   _closeLightbox(d) {
+    this._releaseVideo(d.querySelector("video"));
     d.remove();
     this._startShow();
   }
@@ -1054,37 +1086,10 @@ class FrigateDeliveryCard extends HTMLElement {
     this.shadowRoot.appendChild(d);
   }
   _renderLightbox(d, ev, count) {
-    d.innerHTML = `
-      ${this._snapshot(ev)}
-      ${this._cfg.clips ? `<button class="playbtn lbplay" title="${escapeHtml(this._t("playClip"))}" aria-label="${escapeHtml(this._t("playClip"))}"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M8 5v14l11-7z" fill="currentColor"/></svg></button>` : ""}
-      <button class="playbtn lbclose" title="${escapeHtml(this._t("close"))}" aria-label="${escapeHtml(this._t("close"))}"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" fill="none"/></svg></button>`;
+    d.innerHTML = this._snapshot(ev);
     this._addNavigation(d, count);
-    const pb = d.querySelector(".lbplay");
-    if (pb)
-      pb.onclick = (e) => {
-        e.stopPropagation();
-        d.querySelectorAll("img, .nav").forEach((el) => el.remove());
-        pb.remove();
-        const v = document.createElement("video");
-        v.classList.toggle("crop", this._cfg.fit_mode === "cover");
-        v.controls = true;
-        v.autoplay = true;
-        v.playsInline = true;
-        v.onclick = (ev2) => ev2.stopPropagation();
-        v.onerror = () => {
-          if (!v.src) return;
-          v.replaceWith(
-            Object.assign(document.createElement("div"), {
-              className: "lbmsg",
-              innerHTML: `${escapeHtml(this._t("clipUnavailable"))}<br>${escapeHtml(this._t("clipRequiresRecord"))}`
-            })
-          );
-        };
-        d.insertBefore(v, d.querySelector(".lbclose"));
-        this._clipSrc(ev.id).then((src) => {
-          if (v.isConnected) v.src = src;
-        });
-      };
+    this._addPlayback(d, ev);
+    d.appendChild(this._mediaButton("close", "close", "lbclose"));
   }
 }
 customElements.define("frigate-delivery-card", FrigateDeliveryCard);

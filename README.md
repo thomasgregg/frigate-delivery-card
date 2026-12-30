@@ -16,8 +16,8 @@ It works especially well with Frigate+ logo recognition for couriers such as DHL
 - **Two views** — `reel` (slideshow + thumbnail strip) and `timeline` (brand-colored time pills above the slideshow)
 - **Brand-colored badges** for every courier the Frigate+ model supports (DHL, DPD, GLS, UPS, Amazon, Hermes, FedEx, USPS, PostNL, PostNord, Royal Mail, An Post, Canada Post, Purolator, NZ Post) on captions, chips and timeline pills; unknown couriers fall back to theme colors
 - **Sort order** — newest first (default) or oldest first
-- **Inline clip playback** — a ▶ button plays the event's full-quality recorded clip right inside the card, streamed progressively so playback starts within seconds. On Safari/iOS (including the Home Assistant companion app) clips play via Frigate's native HLS recordings instead, since iOS can't play progressive video through the HA proxy. The player stays open at clip end (replay via the controls); ✕ returns to the image. Requires `record:` enabled in Frigate; hide with `clips: false`
-- **Fullscreen view** — tap the image or ⛶ to enlarge it. Use the same previous and next arrows to browse filtered events, or ▶ to play the selected clip. The slideshow pauses until you close fullscreen and resumes from the event you selected.
+- **Inline clip playback** — select Play to watch the recording on the dashboard. The player uses the current snapshot as its poster while the clip loads. It uses HLS where the browser supports it and can fall back to MP4 if HLS fails to start. Replay the clip with the built-in controls or close it to return to the image. Frigate recording must be enabled. Set `clips: false` to hide Play.
+- **Fullscreen view** — tap the image or ⛶ to enlarge it. Use the same previous and next arrows to browse filtered events, or ▶ to play the selected clip. The slideshow pauses until you close fullscreen and resumes from the event you selected. The player reserves its space before the recording loads. A snapshot and a recording with different aspect ratios may have different margins.
 - **"Other" stops** (optional, `unrecognized: true`) — also show vehicles that stopped without any courier logo, as a gray **OTHER** category. Catches unbranded subcontractor vans (looking at you, Amazon DSPs) that no logo model can identify. The minimum stop duration (`unrecognized_min_duration`, default 30 s) filters out drive-bys
 - **PERSON category** (optional, `persons: true`) — also show every person event as its own teal **PERSON** chip: couriers walking to the door, visitors, passers-by. Note that person and vehicle events are separate objects in Frigate, so a delivery shows up as both a courier event and a person event
 - **Thumbnail fallback** — events without a saved snapshot (e.g. brief drive-by detections) are still shown using Frigate's always-available event thumbnail
@@ -283,7 +283,7 @@ actions:
 - **Card doesn't load / unknown card type** — hard-refresh the browser (Ctrl+Shift+R) after installation.
 - **"Unable to find Frigate instance"** — set `instance_id` to your Frigate client id (only relevant with multiple Frigate instances).
 - **Sub_labels are case-sensitive as stored by Frigate** — the card lowercases companies for chips, but the query filter must match what Frigate stores (Frigate+ logo labels are lowercase).
-- **Clip seeking is limited while loading** — clips stream progressively through the HA proxy (no range-request support), so the scrubber covers the buffered portion; full quality is prioritized over instant seeking.
+- **Clip seeking is limited while loading** — when a clip streams as a progressive MP4, seeking may be limited to the portion already buffered.
 
 ## A note on privacy & legality
 
