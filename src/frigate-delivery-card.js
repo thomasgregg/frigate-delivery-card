@@ -20,7 +20,7 @@ import {
   resolveLanguage,
 } from "./localize";
 
-const FDC_VERSION = "1.30.0-beta.13";
+const FDC_VERSION = "1.30.0-beta.14";
 
 /** Brand colors for well-known delivery sub_labels (bg / fg). */
 const FDC_COLORS = {
@@ -498,7 +498,6 @@ class FrigateDeliveryCard extends HTMLElement {
     if (this._mid) clearTimeout(this._mid);
     this._stopShow();
     this._closeViewer();
-    this._stopVideoResize();
     this.shadowRoot?.querySelector("#stage[data-clip]")?.remove();
     this._poll = null;
     this._mid = null;
@@ -786,34 +785,19 @@ class FrigateDeliveryCard extends HTMLElement {
     return button;
   }
 
-  _syncNavigation(frame, count) {
-    // When space is tight the same arrows use the native dialog header slot.
-    const header = frame.id !== "stage" && frame.classList.contains("compact");
-    const target = header ? this._viewer : frame;
-    const container = frame.id === "stage" ? frame : this._viewer;
-    container.querySelector(".back")?.setAttribute("label", this._t("backToImage"));
-    const arrows = container.querySelectorAll(".nav");
-    if (count < 2 || arrows[0]?.parentElement !== target) {
-      arrows.forEach((button) => button.remove());
-    }
+  _addSnapshotNavigation(frame, count) {
     if (count < 2) return;
     for (const [direction, key, icon, step] of [
       ["prev", "previousEvent", "chevron-left", -1],
       ["next", "nextEvent", "chevron-right", 1],
     ]) {
-      const existing = target.querySelector("." + direction);
-      if (existing) {
-        existing.setAttribute("label", this._t(key));
-        continue;
-      }
       const button = this._mediaButton(key, icon, "nav " + direction, () => {
         const focused = this.shadowRoot.activeElement === button;
         const scope = this._viewer || this.shadowRoot;
         this._goTo(this._idx + step);
         if (focused) scope.querySelector("." + direction)?.focus({ preventScroll: true });
       });
-      if (header) button.slot = "headerActionItems";
-      target.insertBefore(button, target.querySelector(".back"));
+      frame.appendChild(button);
     }
   }
 
@@ -831,7 +815,7 @@ class FrigateDeliveryCard extends HTMLElement {
   _snapshotControls(frame, ev, count) {
     const card = frame.id === "stage";
     const image = frame.querySelector("img");
-    this._syncNavigation(frame, count);
+    this._addSnapshotNavigation(frame, count);
     if (card) {
       const open = () => this._openViewer(ev);
       image.onclick = open;
@@ -896,7 +880,6 @@ class FrigateDeliveryCard extends HTMLElement {
       player.url = media.url;
     } catch {
       if (!player.isConnected) return;
-      this._stopVideoResize();
       player.replaceWith(this._errorAlert(this._t("clipUnavailable")));
     }
   }
@@ -1022,7 +1005,6 @@ class FrigateDeliveryCard extends HTMLElement {
       .lb img{width:100%;height:100%;min-height:0;min-width:0;object-fit:contain}
       /* Let HA size the player from the clip. Only cap it at the available viewer height. */
       .stage[data-clip]{display:grid;grid-template:100% / 100%;place-items:center;background:black;cursor:auto}
-      .stage.compact .nav{display:none}
       ha-hls-player{width:100%;--video-max-height:100cqh}
       ha-hls-player.cover{height:100%}
       /* Same sheet and safe area as HA More Info. The drawer owns the header and bottom inset. */
@@ -1060,15 +1042,13 @@ class FrigateDeliveryCard extends HTMLElement {
         this._renderViewer(ev, list.length);
       } else {
         this._updateViewerHeader(ev);
-        this._syncNavigation(this._viewer.querySelector(".lb"), list.length);
       }
     }
     const inline = b.querySelector("#stage[data-clip]");
     const keepPlayer = inline && !showSnapshot && inline.dataset.clip === list[this._idx]?.id;
-    if (inline && !keepPlayer) {
-      this._stopVideoResize();
-      this._startShow();
-    }
+    if (inline && !keepPlayer) this._startShow();
+    // Refresh the active player's label without rebuilding the player or its controls.
+    this.shadowRoot.querySelector(".back")?.setAttribute("label", this._t("backToImage"));
     if (this._err && !keepPlayer) {
       b.replaceChildren(this._errorAlert(this._err));
       this._scheduleResizeCheck();
@@ -1114,7 +1094,6 @@ class FrigateDeliveryCard extends HTMLElement {
         for (const child of [...b.children]) if (child !== inline) child.remove();
         if (chips || tl) inline.insertAdjacentHTML("beforebegin", chips + tl);
         if (thumbs) inline.insertAdjacentHTML("afterend", thumbs);
-        this._syncNavigation(inline, list.length);
       } else {
         b.innerHTML = chips + tl + stage + thumbs;
         this._snapshotControls(b.querySelector("#stage"), ev, list.length);
@@ -1144,7 +1123,6 @@ class FrigateDeliveryCard extends HTMLElement {
 
   _closeViewer() {
     if (!this._viewer) return;
-    this._stopVideoResize();
     this._viewer.remove();
     this._viewer = null;
     if (this.isConnected) this._startShow();
@@ -1184,13 +1162,7 @@ class FrigateDeliveryCard extends HTMLElement {
     this._viewer.headerSubtitle = [ev.camera, this._when(ev.t)].filter(Boolean).join(" · ");
   }
 
-  _stopVideoResize() {
-    this._videoResize?.disconnect();
-    this._videoResize = null;
-  }
-
   _renderViewer(ev, count) {
-    this._stopVideoResize();
     const dialog = this._viewer;
     dialog.dataset.eventId = ev.id;
     this._updateViewerHeader(ev);
@@ -1221,19 +1193,6 @@ class FrigateDeliveryCard extends HTMLElement {
     player.fitMode = this._cfg.fit_mode;
     if (player.fitMode === "cover") player.classList.add("cover");
     frame.appendChild(player);
-    this._syncNavigation(frame, this._list().length);
-    if (typeof ResizeObserver !== "undefined") {
-      this._videoResize = new ResizeObserver(([entry]) => {
-        if (!player.isConnected) return;
-        // Leave room for native seek controls and the bottom scrubber on small videos.
-        const { width, height } = entry.contentRect;
-        const compact = inline ? width < 300 || height < 160 : width < 360 || height < 202;
-        if (frame.classList.contains("compact") === compact) return;
-        frame.classList.toggle("compact", compact);
-        this._syncNavigation(frame, this._list().length);
-      });
-      this._videoResize.observe(player);
-    }
     this._loadClip(player, ev);
   }
 }

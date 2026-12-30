@@ -374,33 +374,35 @@ describe("Shared event navigation", () => {
     expect(Boolean(root.querySelector('ha-adaptive-dialog > .play[slot="headerActionItems"]'))).toBe(clips);
   });
 
-  it("keeps the selection and player intact when the available video space changes", async () => {
-    const { root, click } = await mount();
-    let resize!: (entries: { contentRect: { width: number; height: number } }[]) => void;
-    const disconnect = vi.fn();
-    const observe = vi.fn();
-    vi.stubGlobal("ResizeObserver", class {
-      constructor(cb: typeof resize) { resize = cb; }
-      observe = observe;
-      disconnect = disconnect;
-    });
-    click("#fs");
-    click("ha-adaptive-dialog .play");
-    const player = root.querySelector("ha-hls-player");
-    expect(observe).toHaveBeenCalledWith(player);
-    resize([{ contentRect: { width: 440, height: 165 } }]);
-    expect(root.querySelectorAll('[slot="headerActionItems"].nav')).toHaveLength(2);
-    resize([{ contentRect: { width: 320, height: 180 } }]);
-    expect(root.querySelectorAll('[slot="headerActionItems"].nav')).toHaveLength(2);
-    expect(root.querySelector(".lb .nav")).toBeNull();
-    resize([{ contentRect: { width: 400, height: 225 } }]);
-    expect(root.querySelectorAll(".lb .nav")).toHaveLength(2);
-    expect(root.querySelector("ha-hls-player")).toBe(player);
-    click(".lb .next");
-    expect(disconnect).toHaveBeenCalledOnce();
-    expect(player?.isConnected).toBe(false);
-    expect(root.querySelector(".lb img")?.getAttribute("src")).toContain("/middle/");
-  });
+  it.each(["inline", "bottom-sheet", "dialog"])(
+    "keeps arrows on snapshots only throughout %s playback", async mode => {
+      vi.useFakeTimers();
+      const { root, click, hass } = await mount({ refresh: 2 });
+      const inline = mode === "inline";
+      const area = inline ? ".stage" : "ha-adaptive-dialog";
+      if (!inline) {
+        vi.spyOn(AdaptiveDialog.prototype, "mode", "get").mockReturnValue(mode);
+        click("#fs");
+      }
+      const arrows = () => root.querySelectorAll(area + " .nav");
+      expect(arrows()).toHaveLength(2);
+      click(area + " .play");
+      expect(arrows()).toHaveLength(0);
+      const player = root.querySelector<HlsPlayer>(area + " ha-hls-player")!;
+      card.hass = { ...hass, locale: { ...hass.locale, language: "en" } };
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(player.controls).toBe(true);
+      expect(root.querySelector(area + " ha-hls-player")).toBe(player);
+      expect(arrows()).toHaveLength(0);
+      expect(root.querySelector(area + " .back")?.getAttribute("label")).toBe("Back to image");
+      click(area + " .back");
+      expect(player.isConnected).toBe(false);
+      expect(arrows()).toHaveLength(2);
+      expect(root.querySelector(area + " .prev")?.getAttribute("label")).toBe("Previous event");
+      click(area + " .next");
+      expect(root.querySelector(area + " img")?.getAttribute("src")).toContain("/middle/");
+    }
+  );
 
   it("ignores an outstanding media request when disconnected", async () => {
     const { root, click, hass } = await mount({ slideshow: 2 });
@@ -457,7 +459,7 @@ describe("Shared event navigation", () => {
     expect(snapshot(".stage")).toContain("/first/");
   });
 
-  it("preserves the player and event navigation across a refresh", async () => {
+  it("preserves the player across a refresh and restores event navigation on return", async () => {
     vi.useFakeTimers();
     const { root, click } = await mount({ refresh: 2 });
     click("#fs");
@@ -467,6 +469,8 @@ describe("Shared event navigation", () => {
     await vi.advanceTimersByTimeAsync(2000);
     expect(video?.url).toBe(resolvedClip("middle").url);
     expect(root.querySelector(".lb ha-hls-player")).toBe(video);
+    expect(root.querySelector("ha-adaptive-dialog .nav")).toBeNull();
+    click("ha-adaptive-dialog .back");
     expect(root.querySelectorAll(".lb .nav")).toHaveLength(2);
     click(".lb .prev");
     expect(video?.isConnected).toBe(false);
@@ -557,7 +561,7 @@ describe("Shared event navigation", () => {
     expect(snapshot(".stage")).toContain("/middle/");
   });
 
-  it.each(['.thumbs button[data-i="1"]', '.chip[data-co="ups"]', '.stage .next'])(
+  it.each(['.thumbs button[data-i="1"]', '.chip[data-co="ups"]'])(
     "stops inline playback when selecting an event with %s", async selector => {
       const { root, click, snapshot } = await mount();
       click("#play");
@@ -628,23 +632,20 @@ describe("Shared event navigation", () => {
     expect(snapshot(".lb")).toContain("/latest/");
   });
 
-  it("updates navigation and labels during playback without replacing the player", async () => {
+  it("keeps event arrows out of the viewer when the event count changes during playback", async () => {
     vi.useFakeTimers();
     const { root, click, hass } = await mount({ refresh: 2 });
     click("#fs");
     click("ha-adaptive-dialog .play");
     const player = root.querySelector("ha-hls-player");
-    const prev = root.querySelector(".lb .prev");
-    card.hass = { ...hass, locale: { ...hass.locale, language: "en" } };
-    expect(root.querySelector(".lb .prev")).toBe(prev);
-    expect(prev?.getAttribute("label")).toBe("Previous event");
-    expect(root.querySelector(".back")?.getAttribute("label")).toBe("Back to image");
+    expect(root.querySelector("ha-adaptive-dialog .nav")).toBeNull();
     hass.callWS.mockResolvedValueOnce([events[0]]);
     await vi.advanceTimersByTimeAsync(2000);
     expect(root.querySelector(".nav")).toBeNull();
     expect(root.querySelector("ha-hls-player")).toBe(player);
     await vi.advanceTimersByTimeAsync(2000);
-    expect(root.querySelectorAll(".lb .nav")).toHaveLength(2);
+    expect(root.querySelector("ha-adaptive-dialog .nav")).toBeNull();
+    expect(root.querySelector("ha-hls-player")).toBe(player);
     hass.callWS.mockResolvedValueOnce([events[1]]);
     await vi.advanceTimersByTimeAsync(2000);
     expect(player?.isConnected).toBe(false);
@@ -804,7 +805,7 @@ describe("Shared event navigation", () => {
     hass.callWS.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
     click("#play");
     const old = root.querySelector<HlsPlayer>("ha-hls-player")!;
-    click(".stage .next");
+    click('.thumbs button[data-i="1"]');
     click("#play");
     const current = root.querySelector<HlsPlayer>("ha-hls-player")!;
     finish(resolvedClip("latest"));
