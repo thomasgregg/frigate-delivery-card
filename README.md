@@ -6,7 +6,7 @@
 
 A Home Assistant dashboard card for delivery events from Frigate. Browse visits by courier or time and watch recordings from one or more cameras.
 
-![Reel with DHL selected and Timeline showing the same visit at 1:51 PM](docs/views.webp)
+![Reel with DHL selected and Timeline showing the same visit at 10:37 AM](docs/views.webp)
 
 [Installation](#installation) · [Visual editor](#visual-editor) · [Examples](#examples) · [Configuration](#configuration) · [Troubleshooting](#troubleshooting)
 
@@ -14,12 +14,15 @@ A Home Assistant dashboard card for delivery events from Frigate. Browse visits 
 
 - **Reel** combines a snapshot slideshow, thumbnails and event counts by courier.
 - **Timeline** shows each visit as a color-coded timestamp.
+- **Swipe navigation** moves between snapshots on touch devices, in both the card and the enlarged viewer.
 - **Filters** support Frigate+ courier logos, custom sub-labels, objects and zones. Optional categories include people and cars without a recognized logo.
 - **History** covers today or a rolling time window. Event times follow your Home Assistant profile.
 
 ## Snapshots and recordings
 
-Home Assistant’s HLS player handles playback in the card and in the enlarged viewer. The viewer opens as a dialog on desktop and a swipeable sheet on phones.
+Swipe left or right on the snapshot or use the navigation arrows to move between events. Browse the timeline or thumbnails without the slideshow pulling the strip back to the current event. The slideshow resumes automatically after scrolling, while the strip stays where you left it. Selecting an event resumes from that selection and restores automatic following.
+
+Home Assistant’s HLS player handles playback in the card and in the enlarged viewer. The viewer opens as a dialog on desktop and a swipeable sheet on phones, retaining native playback controls, vertical scrolling and pinch gestures.
 
 ![The same Frigate snapshot in a desktop dialog and a phone sheet, with the video button in each header](docs/viewer.webp)
 
@@ -62,12 +65,14 @@ The card follows the dashboard theme and preserves courier brand colors. The car
 
 ### Sections dashboard sizing
 
-**Fit height to content** preserves the 16:9 snapshot and lets filters wrap. Fixed-height cards use horizontal scrolling for filters and previews.
+**Fit height to content** preserves the 16:9 snapshot and lets filters wrap. Fixed-height cards use horizontal scrolling for filters and previews. Snapshot overlay controls use Home Assistant’s native camera player dimensions and adapt to narrow cards, with the courier badge and timestamp aligned to the controls.
 
 | View | Default size | Minimum size |
 |---|---|---|
 | Reel | 12 columns, automatic height | 6 columns × 4 rows |
 | Timeline | 12 columns, automatic height | 6 columns × 3 rows |
+
+![Timeline at a narrow dashboard width showing the compact snapshot controls](docs/compact.webp)
 
 ## Examples
 
@@ -169,7 +174,7 @@ The card uses brand colors for these labels and for `hermes` if you add it manua
 | `show_all` | `true` | Show the **All** filter in Reel. You can always clear a filter by selecting it again. |
 | `clips` | `true` | Show playback actions for events with recordings. |
 | `fit_mode` | `contain` | Show the full video with `contain` or crop it to fill the player with `cover`. |
-| `slideshow` | `6` | Seconds between snapshots. Set `0` to disable automatic advance. |
+| `slideshow` | `6` | Seconds between snapshots. Manual scrolling briefly pauses automatic advance without resetting the strip. Set `0` to disable automatic advance. |
 
 ### Time range and refresh
 
