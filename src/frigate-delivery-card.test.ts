@@ -427,6 +427,193 @@ describe("Shared event navigation", () => {
     expect(strip().scrollLeft).toBe(160);
   });
 
+  // Model the browser's horizontal viewport and deliver scroll events explicitly.
+  // The actual strip and choice elements must survive slideshow ticks and refreshes.
+  function browsingStrip(root: ShadowRoot, initialWidth = 80) {
+    const row = root.querySelector<HTMLElement>(".thumbs, .tl")!;
+    let width = initialWidth;
+    Object.defineProperty(row, "clientWidth", { get: () => width });
+    Object.defineProperty(row, "scrollWidth", { get: () => row.children.length * 80 });
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      if (this === row) return new DOMRect(0, 0, width, 40);
+      if (this.parentElement === row)
+        return new DOMRect(Number(this.dataset.i) * 80 - row.scrollLeft, 0, 80, 40);
+      return new DOMRect();
+    });
+    const scroll = (left: number) => {
+      row.scrollLeft = left;
+      row.dispatchEvent(new Event("scroll"));
+    };
+    const press = () => row.dispatchEvent(new PointerEvent("pointerdown", {
+      pointerId: 7, pointerType: "touch", isPrimary: true, button: 0, bubbles: true,
+    }));
+    const release = (type = "pointerup") => window.dispatchEvent(new PointerEvent(type, {
+      pointerId: 7, pointerType: "touch", isPrimary: true,
+    }));
+    return { row, scroll, press, release, setWidth: (value: number) => { width = value; } };
+  }
+
+  it.each(["reel", "timeline"])("pauses while browsing %s, then advances independently until a selection restores following", async (view) => {
+    vi.useFakeTimers();
+    const { root, click, snapshot } = await mount({ view, slideshow: 2 });
+    const { row, scroll, press, release } = browsingStrip(root);
+    await vi.advanceTimersByTimeAsync(32);
+    const first = row.firstElementChild;
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(snapshot(".stage")).toContain("/middle/");
+    expect(row.scrollLeft).toBe(80);
+    row.dispatchEvent(new Event("scroll")); // the card's own scroll must not detach it
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(snapshot(".stage")).toContain("/first/");
+    expect(row.scrollLeft).toBe(160);
+    row.dispatchEvent(new Event("scroll"));
+
+    press();
+    scroll(0);
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(snapshot(".stage")).toContain("/first/");
+    release("pointercancel"); // the browser takes over the native swipe
+    await vi.advanceTimersByTimeAsync(100);
+    scroll(40); // momentum after the pointer is released
+    await vi.advanceTimersByTimeAsync(100);
+    scroll(80);
+    await vi.advanceTimersByTimeAsync(180 + 1999);
+    expect(snapshot(".stage")).toContain("/first/");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(snapshot(".stage")).toContain("/latest/");
+    expect(row.scrollLeft).toBe(80); // wrapping must not pull the browser back
+    expect(root.querySelector(".thumbs, .tl")).toBe(row);
+    expect(row.firstElementChild).toBe(first);
+
+    click('[data-event-id="middle"]');
+    expect(snapshot(".stage")).toContain("/middle/");
+    expect(row.scrollLeft).toBe(80);
+    await vi.advanceTimersByTimeAsync(1000);
+    click('[data-event-id="middle"]'); // even choosing the current event resets the interval
+    await vi.advanceTimersByTimeAsync(1999);
+    expect(snapshot(".stage")).toContain("/middle/");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(snapshot(".stage")).toContain("/first/");
+    expect(row.scrollLeft).toBe(160);
+  });
+
+  it.each(["reel", "timeline"])("keeps %s events anchored through a refresh and resize during manual browsing", async (view) => {
+    vi.useFakeTimers();
+    let resize!: () => void;
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(callback: () => void) { resize = callback; }
+      observe() {}
+      disconnect() {}
+    });
+    const { root, hass, snapshot } = await mount({ view, slideshow: 2, refresh: 2 });
+    const { row, scroll, press, release, setWidth } = browsingStrip(root);
+    await vi.advanceTimersByTimeAsync(32);
+    press();
+    scroll(80);
+    const middle = row.querySelector('[data-event-id="middle"]');
+    hass.callWS.mockResolvedValue([{ ...events[0], id: "new", start_time: 400 }, ...events]);
+    await vi.advanceTimersByTimeAsync(2100);
+    expect(root.querySelector(".thumbs, .tl")).toBe(row);
+    expect(row.children).toHaveLength(3); // do not disrupt native momentum/drag
+    expect(snapshot(".stage")).toContain("/latest/");
+    release();
+    await vi.advanceTimersByTimeAsync(180);
+    expect(row.children).toHaveLength(4);
+    expect(row.querySelector('[data-event-id="middle"]')).toBe(middle);
+    expect(row.scrollLeft).toBe(160); // keep the same visible event after prepending
+    setWidth(120);
+    resize();
+    await vi.advanceTimersByTimeAsync(32);
+    expect(row.scrollLeft).toBe(160);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(snapshot(".stage")).toContain("/middle/");
+    expect(row.scrollLeft).toBe(160);
+    expect(root.querySelector(".thumbs, .tl")).toBe(row);
+  });
+
+  it.each(["reel", "timeline"])("selects the event by ID if %s receives new deliveries during a gesture", async (view) => {
+    vi.useFakeTimers();
+    const { root, hass, click, snapshot } = await mount({ view, slideshow: 2, refresh: 2 });
+    const { row, press, scroll, release } = browsingStrip(root);
+    await vi.advanceTimersByTimeAsync(32);
+    press();
+    scroll(80);
+    hass.callWS.mockResolvedValue([{ ...events[0], id: "new", start_time: 400 }, ...events]);
+    await vi.advanceTimersByTimeAsync(2000);
+    release();
+    click('[data-i="1"]'); // still the old middle event, not the new index 1
+    expect(snapshot(".stage")).toContain("/middle/");
+    expect(row.scrollLeft).toBe(160);
+    expect(row.querySelector('[aria-pressed="true"]')?.getAttribute("data-event-id")).toBe("middle");
+    await vi.advanceTimersByTimeAsync(1999);
+    expect(snapshot(".stage")).toContain("/middle/");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(snapshot(".stage")).toContain("/first/");
+  });
+
+  it.each(["reel", "timeline"])("does not start a disabled slideshow when browsing %s", async (view) => {
+    vi.useFakeTimers();
+    const { root, click, snapshot } = await mount({ view, slideshow: 0 });
+    const { row, scroll } = browsingStrip(root);
+    await vi.advanceTimersByTimeAsync(32);
+    row.dispatchEvent(new WheelEvent("wheel", { deltaX: 80 }));
+    scroll(80);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(snapshot(".stage")).toContain("/latest/");
+    click('[data-event-id="middle"]');
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(snapshot(".stage")).toContain("/middle/");
+    expect(row.scrollLeft).toBe(80);
+  });
+
+  it("preserves desktop hover pauses without a sticky touch hover after selecting an event", async () => {
+    vi.useFakeTimers();
+    const { click, snapshot } = await mount({ slideshow: 2 });
+    card.dispatchEvent(new PointerEvent("pointerenter", { pointerType: "mouse" }));
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(snapshot(".stage")).toContain("/latest/");
+    card.dispatchEvent(new PointerEvent("pointerleave", { pointerType: "mouse" }));
+    card.dispatchEvent(new PointerEvent("pointerenter", { pointerType: "touch" }));
+    click('[data-event-id="middle"]');
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(snapshot(".stage")).toContain("/first/");
+  });
+
+  it("recovers from an interrupted drag without restarting a disconnected card", async () => {
+    vi.useFakeTimers();
+    const { root, snapshot } = await mount({ slideshow: 2 });
+    const { row, press, scroll } = browsingStrip(root);
+    await vi.advanceTimersByTimeAsync(32);
+    press();
+    scroll(80);
+    window.dispatchEvent(new Event("blur"));
+    await vi.advanceTimersByTimeAsync(2180);
+    expect(snapshot(".stage")).toContain("/middle/");
+    expect(row.scrollLeft).toBe(80);
+    press();
+    scroll(160);
+    card.remove();
+    window.dispatchEvent(new Event("blur"));
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(snapshot(".stage")).toContain("/middle/");
+  });
+
+  it.each(["reel", "timeline"])("does not resume playback while a video is open after browsing %s", async (view) => {
+    vi.useFakeTimers();
+    const { root, click, snapshot } = await mount({ view, slideshow: 2 });
+    const { scroll } = browsingStrip(root);
+    await vi.advanceTimersByTimeAsync(32);
+    scroll(80);
+    click("#play");
+    const player = root.querySelector("ha-hls-player");
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(root.querySelector("ha-hls-player")).toBe(player);
+    click(".back");
+    expect(snapshot(".stage")).toContain("/latest/");
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(snapshot(".stage")).toContain("/middle/");
+  });
+
   it.each(["reel", "timeline"])("keeps the selected %s entry visible across width changes without restarting playback", async (view) => {
     vi.useFakeTimers();
     let resize!: () => void;

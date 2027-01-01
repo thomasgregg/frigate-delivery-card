@@ -142,7 +142,7 @@ function localize(key, language, replacements = {}) {
     template
   );
 }
-const FDC_VERSION = "1.30.0";
+const FDC_VERSION = "1.30.1-beta.1";
 const FDC_COLORS = {
   dhl: { bg: "#FFCC00", fg: "#D40511" },
   dpd: { bg: "#DC0032", fg: "#FFFFFF" },
@@ -531,6 +531,7 @@ class FrigateDeliveryCard extends HTMLElement {
     };
     const sizingOnly = previousCfg && withoutGridOptions(previousCfg) === withoutGridOptions(this._cfg);
     if (!sizingOnly) {
+      this._resetStripBrowsing();
       this._events = [];
       this._loaded = false;
       this._idx = 0;
@@ -559,6 +560,14 @@ class FrigateDeliveryCard extends HTMLElement {
     return height > 0 ? Math.max(1, Math.ceil(height / 50)) : 6;
   }
   connectedCallback() {
+    this._stripPointerEnd ??= (event) => {
+      if (this._stripPointer === null || event.type !== "blur" && this._stripPointer !== event.pointerId) return;
+      this._stripPointer = null;
+      this._scheduleStripIdle();
+    };
+    window.addEventListener("pointerup", this._stripPointerEnd, true);
+    window.addEventListener("pointercancel", this._stripPointerEnd, true);
+    window.addEventListener("blur", this._stripPointerEnd);
     if (!this._languageObserver && typeof MutationObserver !== "undefined") {
       this._languageObserver = new MutationObserver(() => {
         if (!this._internationalization && this._hass) this._syncLocale();
@@ -599,6 +608,11 @@ class FrigateDeliveryCard extends HTMLElement {
     }
   }
   disconnectedCallback() {
+    window.removeEventListener("pointerup", this._stripPointerEnd, true);
+    window.removeEventListener("pointercancel", this._stripPointerEnd, true);
+    window.removeEventListener("blur", this._stripPointerEnd);
+    this._resetStripBrowsing();
+    this._stripProgrammaticScroll = null;
     this._pendingFetch = null;
     if (this._poll) clearInterval(this._poll);
     if (this._mid) clearTimeout(this._mid);
@@ -732,8 +746,8 @@ class FrigateDeliveryCard extends HTMLElement {
     const s = Number(this._cfg.slideshow);
     if (s > 0)
       this._show = setInterval(() => {
-        if (!this._hover && !this.shadowRoot.activeElement?.matches(":focus-visible") && this._list().length > 1) {
-          this._goTo(this._idx + 1);
+        if (Number(this._cfg.slideshow) > 0 && !this._stripInteracting && !this._hover && !this.shadowRoot.activeElement?.matches(":focus-visible") && this._list().length > 1) {
+          this._goTo(this._idx + 1, { automatic: true });
         }
       }, s * 1e3);
   }
@@ -829,11 +843,17 @@ class FrigateDeliveryCard extends HTMLElement {
   _list() {
     return this._filter ? this._events.filter((e) => e.co === this._filter) : this._events;
   }
-  _goTo(index) {
+  _goTo(index, { automatic = false, fromStrip = false } = {}) {
     const count = this._list().length;
     if (!count) return;
+    if (!automatic) this._resetStripBrowsing();
     this._idx = (index + count) % count;
-    this._render(true);
+    this._render(true, fromStrip);
+    if (!automatic) this._restartSnapshotShow();
+  }
+  _restartSnapshotShow() {
+    if (this.isConnected && !this._viewer && !this.shadowRoot?.querySelector("#stage[data-clip]"))
+      this._startShow();
   }
   _mediaButton(action, icon, className, handler) {
     const button = document.createElement("ha-icon-button");
@@ -1079,19 +1099,119 @@ class FrigateDeliveryCard extends HTMLElement {
       delete target.dataset.fallback;
       target.src = fallback;
     }, true);
-    r.host.addEventListener("mouseenter", () => this._hover = true);
-    r.host.addEventListener("mouseleave", () => this._hover = false);
+    r.host.addEventListener("pointerenter", (event) => {
+      if (event.pointerType === "mouse") this._hover = true;
+    });
+    r.host.addEventListener("pointerleave", (event) => {
+      if (event.pointerType === "mouse") this._hover = false;
+    });
     r.querySelector("ha-card").classList.toggle("fixed-height", this._hasFixedGridRows());
     this._startResizeObserver();
   }
-  // Only follow the selection on navigation or a width change. Leave manual scrolling
-  // alone when a refresh or a height-only resize keeps the same layout.
-  _alignStrip(strip, follow = false) {
+  // Browsing owns the strip until an explicit selection. Playback can resume
+  // independently once the pointer and native momentum have settled.
+  _resetStripBrowsing() {
+    clearTimeout(this._stripIdle);
+    this._stripIdle = null;
+    this._stripPointer = null;
+    this._stripInteracting = false;
+    this._stripDetached = false;
+    this._stripDirty = false;
+  }
+  _beginStripInteraction() {
+    clearTimeout(this._stripIdle);
+    this._stripIdle = null;
+    this._stripInteracting = true;
+  }
+  _scheduleStripIdle() {
+    if (!this._stripInteracting || this._stripPointer !== null) return;
+    clearTimeout(this._stripIdle);
+    this._stripIdle = setTimeout(() => {
+      this._stripIdle = null;
+      this._stripInteracting = false;
+      if (this._stripDirty) this._render();
+      this._restartSnapshotShow();
+    }, 180);
+  }
+  _makeStrip(view) {
+    const strip = document.createElement("div");
+    strip.className = view === "timeline" ? "tl" : "thumbs";
+    strip.addEventListener("pointerdown", (event) => {
+      if (strip.scrollWidth <= strip.clientWidth || !event.isPrimary || event.button !== 0) return;
+      this._beginStripInteraction();
+      this._stripPointer = event.pointerId;
+    }, true);
+    strip.addEventListener("wheel", (event) => {
+      if (strip.scrollWidth <= strip.clientWidth || !event.deltaX && !event.shiftKey) return;
+      this._beginStripInteraction();
+      this._scheduleStripIdle();
+    }, { passive: true });
+    strip.addEventListener("scroll", () => {
+      if (!strip.isConnected) return;
+      const expected = this._stripProgrammaticScroll;
+      this._stripProgrammaticScroll = null;
+      if (expected?.strip === strip && Math.abs(strip.scrollLeft - expected.left) < 1) return;
+      if (!this._stripInteracting && strip.clientWidth !== this._stripWidth) return;
+      this._beginStripInteraction();
+      this._stripDetached = true;
+      this._scheduleStripIdle();
+    }, { passive: true });
+    strip.addEventListener("click", (event) => {
+      const choice = event.target.closest("[data-event-id]");
+      if (!choice || choice.parentElement !== strip) return;
+      const index = this._list().findIndex((item) => String(item.id) === choice.dataset.eventId);
+      if (index >= 0) this._goTo(index, { fromStrip: true });
+    });
+    return strip;
+  }
+  _setStripScroll(strip, left) {
+    if (strip.scrollLeft === left) return;
+    strip.scrollLeft = left;
+    this._stripProgrammaticScroll = { strip, left: strip.scrollLeft };
+  }
+  // Keep the first still-present visible event anchored when the list changes,
+  // including when a selected timeline pill gains or loses its check icon.
+  _stripAnchor(strip, list) {
+    const ids = new Set(list.map((item) => String(item.id)));
+    const row = strip.getBoundingClientRect();
+    for (const item of strip.children) {
+      const rect = item.getBoundingClientRect();
+      if (ids.has(item.dataset.eventId) && rect.right > row.left && rect.left < row.right)
+        return { id: item.dataset.eventId, left: rect.left - row.left };
+    }
+    return null;
+  }
+  _updateStrip(strip, markup, list) {
+    const template = document.createElement("template");
+    template.innerHTML = markup;
+    const incoming = [...template.content.children];
+    const existing = new Map([...strip.children].map((item) => [item.dataset.eventId, item]));
+    const ids = new Set(list.map((item) => String(item.id)));
+    for (const [id, item] of existing) if (!ids.has(id)) item.remove();
+    incoming.forEach((next, index) => {
+      const id = String(list[index].id);
+      next.dataset.eventId = id;
+      const item = existing.get(id) || next;
+      if (item !== next) {
+        for (const attr of [...item.attributes]) if (!next.hasAttribute(attr.name)) item.removeAttribute(attr.name);
+        for (const attr of next.attributes)
+          if (item.getAttribute(attr.name) !== attr.value) item.setAttribute(attr.name, attr.value);
+        if (item.matches("button") && item.firstElementChild && next.firstElementChild) {
+          item.firstElementChild.className = next.firstElementChild.className;
+          item.firstElementChild.alt = next.firstElementChild.alt;
+        } else if (item.innerHTML !== next.innerHTML) item.innerHTML = next.innerHTML;
+      }
+      if (strip.children[index] !== item) strip.insertBefore(item, strip.children[index] || null);
+    });
+  }
+  // Only follow the selection on navigation or a width change, never while
+  // manually browsing. A height-only layout update leaves the strip alone.
+  _alignStrip(strip, follow = false, keepPosition = false) {
     if (!strip) return;
     const width = strip.clientWidth;
-    if (follow || width !== this._stripWidth) {
+    if (!keepPosition && !this._stripInteracting && !this._stripDetached && (follow || width !== this._stripWidth)) {
       const offset = this._selectionOffset(strip);
-      if (offset) strip.scrollLeft += offset;
+      if (offset) this._setStripScroll(strip, strip.scrollLeft + offset);
     }
     this._stripWidth = width;
   }
@@ -1106,7 +1226,7 @@ class FrigateDeliveryCard extends HTMLElement {
     const right = item.right - row.right + inset;
     return left < -1 ? left : right > 1 ? right : 0;
   }
-  _render(showSnapshot = false) {
+  _render(showSnapshot = false, keepStripPosition = false) {
     const b = this.shadowRoot && this.shadowRoot.getElementById("body");
     if (!b) return;
     const list = this._list();
@@ -1125,6 +1245,7 @@ class FrigateDeliveryCard extends HTMLElement {
     if (inline && !keepPlayer) this._startShow();
     this.shadowRoot.querySelector(".back")?.setAttribute("label", this._t("backToImage"));
     if (this._err && !keepPlayer) {
+      this._resetStripBrowsing();
       b.replaceChildren(this._errorAlert(this._err));
       this._scheduleResizeCheck();
       return;
@@ -1146,13 +1267,15 @@ class FrigateDeliveryCard extends HTMLElement {
       ).join("")}</div>`;
     }
     if (!list.length) {
+      this._resetStripBrowsing();
       b.innerHTML = chips + `<div class="empty">${escapeHtml(this._emptyMessage())}</div>`;
     } else {
       const ev = list[this._idx];
-      const previousStrip = b.querySelector(".thumbs, .tl");
+      const previousStrip = b.querySelector(view === "timeline" ? ".tl" : ".thumbs");
       const scrollLeft = previousStrip?.scrollLeft || 0;
       const follow = showSnapshot || !previousStrip || !this._selectionOffset(previousStrip);
-      const tl = view === "timeline" ? `<div class="tl">${list.map((e, i) => this._choice(e, i === this._idx, i)).join("")}</div>` : "";
+      const strip = previousStrip || this._makeStrip(view);
+      const anchor = previousStrip && (this._stripDetached || keepStripPosition) ? this._stripAnchor(strip, list) : null;
       const stage = `
         <div class="stage" id="stage">
           ${this._snapshot(ev)}
@@ -1160,31 +1283,42 @@ class FrigateDeliveryCard extends HTMLElement {
         ev.t
       ))} &#183; ${this._idx + 1}/${list.length}</span></div>
         </div>`;
-      const thumbs = view === "reel" ? `<div class="thumbs">${list.map(
-        (e, i) => `<button type="button" aria-pressed="${i === this._idx}" data-i="${i}">${this._snapshot(e, true, i === this._idx)}</button>`
-      ).join("")}</div>` : "";
-      if (keepPlayer) {
-        for (const child of [...b.children]) if (child !== inline) child.remove();
-        if (chips || tl) inline.insertAdjacentHTML("beforebegin", chips + tl);
-        if (thumbs) inline.insertAdjacentHTML("afterend", thumbs);
-      } else {
-        b.innerHTML = chips + tl + stage + thumbs;
+      for (const child of [...b.children])
+        if (child !== strip && !(keepPlayer && child === inline)) child.remove();
+      if (chips) b.insertAdjacentHTML("afterbegin", chips);
+      if (!previousStrip) b.insertBefore(strip, view === "timeline" && keepPlayer ? inline : null);
+      if (!keepPlayer) {
+        strip.insertAdjacentHTML(view === "timeline" ? "afterend" : "beforebegin", stage);
         this._snapshotControls(b.querySelector("#stage"), ev, list.length);
       }
-      b.querySelectorAll(".thumbs button, .pill").forEach((el) => el.onclick = () => this._goTo(Number(el.dataset.i)));
-      const strip = b.querySelector(".thumbs, .tl");
-      strip.scrollLeft = scrollLeft;
-      this._alignStrip(strip, follow);
+      if (this._stripInteracting && previousStrip) {
+        this._stripDirty = true;
+      } else {
+        const markup = view === "timeline" ? list.map((e, i) => this._choice(e, i === this._idx, i)).join("") : list.map(
+          (e, i) => `<button type="button" aria-pressed="${i === this._idx}" data-i="${i}">${this._snapshot(e, true, i === this._idx)}</button>`
+        ).join("");
+        this._updateStrip(strip, markup, list);
+        this._stripDirty = false;
+        if (anchor) {
+          const item = [...strip.children].find((child) => child.dataset.eventId === anchor.id);
+          if (item) this._setStripScroll(strip, strip.scrollLeft + item.getBoundingClientRect().left - strip.getBoundingClientRect().left - anchor.left);
+        } else if (previousStrip && strip.scrollLeft !== scrollLeft) {
+          this._setStripScroll(strip, scrollLeft);
+        }
+        this._alignStrip(strip, follow, keepStripPosition);
+      }
     }
     b.querySelectorAll(".chip").forEach(
       (el) => el.onclick = () => {
         const co = el.dataset.co || null;
+        this._resetStripBrowsing();
         this._filter = co === this._filter ? null : co;
         this._idx = 0;
         this._render(true);
+        this._restartSnapshotShow();
       }
     );
-    if (focused?.matches(".chip, .pill, .thumbs button")) {
+    if (focused?.matches(".chip, .pill, .thumbs button") && !focused.isConnected) {
       const current = focused.matches(".chip") ? [...b.querySelectorAll(".chip")].find((item) => item.dataset.co === focused.dataset.co) : b.querySelector('[data-i][aria-pressed="true"]');
       current?.focus({ preventScroll: true });
     }
