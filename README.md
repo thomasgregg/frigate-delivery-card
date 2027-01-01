@@ -1,12 +1,12 @@
 # Frigate Delivery Card
 
-[![HACS Default](https://img.shields.io/badge/HACS-Default-41BDF5.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=thomasgregg&repository=frigate-delivery-card&category=plugin)
+[![Open in Home Assistant Marketplace](https://img.shields.io/badge/Home%20Assistant-Marketplace-03a9f4)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=thomasgregg&repository=frigate-delivery-card&category=plugin)
 [![Latest release](https://img.shields.io/github/v/release/thomasgregg/frigate-delivery-card)](https://github.com/thomasgregg/frigate-delivery-card/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-A Home Assistant dashboard card for delivery events from Frigate. Browse visits by courier or time and watch recordings from one or more cameras.
+A Home Assistant dashboard card for Frigate. Browse deliveries by courier or time, view snapshots and watch recordings.
 
-![Reel with DHL selected and Timeline showing the same visit at 10:37 AM](docs/views.webp)
+![Frigate Delivery Card showing a DHL van, courier filters and thumbnails of recent visits](docs/hero.jpg)
 
 [Installation](#installation) · [Visual editor](#visual-editor) · [Examples](#examples) · [Configuration](#configuration) · [Troubleshooting](#troubleshooting)
 
@@ -20,9 +20,11 @@ A Home Assistant dashboard card for delivery events from Frigate. Browse visits 
 
 ## Snapshots and recordings
 
-Swipe left or right on the snapshot or use the navigation arrows to move between events. Browse the timeline or thumbnails without the slideshow pulling the strip back to the current event. The slideshow resumes automatically after scrolling, while the strip stays where you left it. Selecting an event resumes from that selection and restores automatic following.
+Swipe left or right on a snapshot or use the arrows to browse visits. Tap the snapshot to see it up close.
 
-Home Assistant’s HLS player handles playback in the card and in the enlarged viewer. The viewer opens as a dialog on desktop and a swipeable sheet on phones, retaining native playback controls, vertical scrolling and pinch gestures.
+The slideshow pauses while you scroll through the thumbnails or timeline. When you stop scrolling, the slideshow resumes, but the list stays where you left it. Select a thumbnail or time to continue the slideshow from that visit.
+
+Select **Play** to watch a recording on your dashboard. If you’ve already opened the snapshot, use the video camera icon in the top right.
 
 ![The same Frigate snapshot in a desktop dialog and a phone sheet, with the video button in each header](docs/viewer.webp)
 
@@ -36,14 +38,14 @@ The card uses snapshots and recordings managed by [Frigate](https://frigate.vide
 | Courier recognition | A Frigate+ model with the relevant logos in `objects.track`. Custom sub-labels also work. |
 | Video playback | Recording enabled in Frigate and **Enable the media browser** selected in the integration options. |
 
-### Install with HACS
+### Install from the Home Assistant Marketplace
 
-[![Open Frigate Delivery Card in HACS](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=thomasgregg&repository=frigate-delivery-card&category=plugin)
+[![Open Frigate Delivery Card in the Home Assistant Marketplace](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=thomasgregg&repository=frigate-delivery-card&category=plugin)
 
-1. Open **HACS**, search for **Frigate Delivery Card** and select **Download**.
-2. Reload the dashboard. HACS registers the card resource automatically.
-3. Edit your dashboard, select **Add card** and search for **Frigate Delivery Card**.
-4. Enter the Frigate camera name (for example, `entrance`), then select **Save**.
+1. Use the button above or go to **Settings → Marketplace** and search for **Frigate Delivery Card**.
+2. Select **Install** and confirm.
+3. Reload your dashboard, enter edit mode and select **Add card**.
+4. Choose **Frigate Delivery Card**, enter your Frigate camera name (for example, `entrance`) and select **Save**.
 
 <details>
 <summary>Manual installation</summary>
