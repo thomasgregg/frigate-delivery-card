@@ -8,7 +8,7 @@ A Home Assistant dashboard card for Frigate. Browse deliveries by courier or tim
 
 [Installation](#installation) · [Visual editor](#visual-editor) · [Examples](#examples) · [Configuration](#configuration) · [Troubleshooting](#troubleshooting)
 
-![Frigate Delivery Card illustration showing an Amazon van, courier filters and thumbnails of recent deliveries](docs/hero.jpg)
+![Frigate Delivery Card illustration showing an Amazon van, courier filters and thumbnails of recent deliveries](docs/hero.webp)
 
 ## Features
 
@@ -28,7 +28,7 @@ The slideshow pauses while you scroll through the thumbnails or timeline. When y
 
 Select **Play** to watch a recording on your dashboard. If you’ve already opened the snapshot, use the video camera icon in the top right.
 
-![The same DHL delivery in a desktop dialog and a phone sheet, with Frigate detection boxes and a video button in each header](docs/viewer.webp)
+![The same DHL delivery in a browser window and on a phone, with Frigate detection boxes and a video button in each header](docs/viewer.webp)
 
 ## Installation
 
