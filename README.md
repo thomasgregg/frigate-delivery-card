@@ -72,8 +72,6 @@ The card follows the dashboard theme and preserves courier brand colors. The car
 | Reel | 12 columns, automatic height | 6 columns × 4 rows |
 | Timeline | 12 columns, automatic height | 6 columns × 3 rows |
 
-![Timeline at a narrow dashboard width showing the compact snapshot controls](docs/compact.webp)
-
 ## Examples
 
 ### Deliveries in the last 24 hours
