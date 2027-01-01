@@ -12,6 +12,8 @@ A Home Assistant dashboard card for Frigate. Browse deliveries by courier or tim
 
 ## Features
 
+![The same DHL visit in Reel with courier filters and thumbnails on the left, and in Timeline with color-coded timestamps on the right](docs/reel-and-timeline.png)
+
 - **Reel** combines a snapshot slideshow, thumbnails and event counts by courier.
 - **Timeline** shows each visit as a color-coded timestamp.
 - **Swipe navigation** moves between snapshots on touch devices, in both the card and the enlarged viewer.
