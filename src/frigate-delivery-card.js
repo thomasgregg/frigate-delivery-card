@@ -20,7 +20,7 @@ import {
   resolveLanguage,
 } from "./localize";
 
-const FDC_VERSION = "1.30.1-beta.1";
+const FDC_VERSION = "1.30.1-beta.2";
 
 /** Brand colors for well-known delivery sub_labels (bg / fg). */
 const FDC_COLORS = {
@@ -416,6 +416,7 @@ class FrigateDeliveryCard extends HTMLElement {
       previousCfg && withoutGridOptions(previousCfg) === withoutGridOptions(this._cfg);
     if (!sizingOnly) {
       this._resetStripBrowsing();
+      this._clearSnapshotGesture();
       this._events = [];
       this._loaded = false;
       this._idx = 0;
@@ -454,6 +455,7 @@ class FrigateDeliveryCard extends HTMLElement {
 
   connectedCallback() {
     this._stripPointerEnd ??= (event) => {
+      if (event.type === "blur" && this._snapshotGesture) this._finishSnapshotGesture();
       if (this._stripPointer === null || (event.type !== "blur" && this._stripPointer !== event.pointerId)) return;
       this._stripPointer = null;
       this._scheduleStripIdle();
@@ -508,6 +510,7 @@ class FrigateDeliveryCard extends HTMLElement {
     window.removeEventListener("pointercancel", this._stripPointerEnd, true);
     window.removeEventListener("blur", this._stripPointerEnd);
     this._resetStripBrowsing();
+    this._clearSnapshotGesture();
     this._stripProgrammaticScroll = null;
     this._pendingFetch = null;
     if (this._poll) clearInterval(this._poll);
@@ -666,7 +669,7 @@ class FrigateDeliveryCard extends HTMLElement {
     const s = Number(this._cfg.slideshow);
     if (s > 0)
       this._show = setInterval(() => {
-        if (Number(this._cfg.slideshow) > 0 && !this._stripInteracting && !this._hover && !this.shadowRoot.activeElement?.matches(":focus-visible") && this._list().length > 1) {
+        if (Number(this._cfg.slideshow) > 0 && !this._stripInteracting && !this._snapshotGesture && !this._hover && !this.shadowRoot.activeElement?.matches(":focus-visible") && this._list().length > 1) {
           this._goTo(this._idx + 1, { automatic: true });
         }
       }, s * 1000);
@@ -828,6 +831,88 @@ class FrigateDeliveryCard extends HTMLElement {
     }
   }
 
+  // Both snapshots share the same touch navigation. HA owns vertical scrolling,
+  // pinch gestures and, in the mobile viewer, the bottom sheet's dismissal.
+  _addSnapshotSwipe(image, ev) {
+    image.dataset.swipe = "";
+    image.addEventListener("touchstart", (event) => {
+      if (this._snapshotGesture?.image === image) {
+        if (event.touches.length > 1) this._snapshotGesture.cancelled = true;
+        return;
+      }
+      const touch = event.touches[0];
+      if (!touch) return;
+      this._snapshotGesture = {
+        image, eventId: ev.id, id: touch.identifier, x: touch.clientX, y: touch.clientY,
+        axis: null, cancelled: event.touches.length !== 1,
+      };
+    }, { passive: true });
+    image.addEventListener("touchmove", (event) => {
+      const gesture = this._snapshotGesture;
+      if (gesture?.image !== image) return;
+      if (event.touches.length !== 1) gesture.cancelled = true;
+      const touch = Array.from(event.touches).find((item) => item.identifier === gesture.id);
+      if (gesture.cancelled || !touch) return;
+      const dx = Math.abs(touch.clientX - gesture.x);
+      const dy = Math.abs(touch.clientY - gesture.y);
+      if (!gesture.axis && Math.max(dx, dy) >= 8)
+        gesture.axis = dx > dy * 1.25 ? "horizontal" : "vertical";
+      // The HA bottom sheet sees touchstart/end and all vertical motion, but
+      // must not interpret a horizontal swipe (or its initial slop) as a drag.
+      if (gesture.axis !== "vertical") event.stopPropagation();
+      // touch-action reserves the horizontal axis without preventing native
+      // pinch-to-zoom if another finger joins the gesture.
+    }, { passive: true });
+    image.addEventListener("touchend", (event) => {
+      const gesture = this._snapshotGesture;
+      if (gesture?.image !== image) return;
+      const touch = Array.from(event.changedTouches).find((item) => item.identifier === gesture.id);
+      if (!touch) return;
+      const dx = touch.clientX - gesture.x;
+      const dy = touch.clientY - gesture.y;
+      // A quick flick may finish before a touchmove crosses the axis threshold.
+      const horizontal = !gesture.cancelled && !event.touches.length && (gesture.axis === "horizontal" ||
+        (!gesture.axis && Math.abs(dx) >= 8 && Math.abs(dx) > Math.abs(dy) * 1.25));
+      let step = 0;
+      if (horizontal) {
+        if (event.cancelable) event.preventDefault(); // do not also enlarge the snapshot
+        if (Math.abs(dx) >= 40 && Math.abs(dx) > Math.abs(dy) * 1.25)
+          step = (dx < 0 ? 1 : -1) * (getComputedStyle(image).direction === "rtl" ? -1 : 1);
+      }
+      this._finishSnapshotGesture(step);
+    }, { passive: false });
+    image.addEventListener("touchcancel", () => {
+      if (this._snapshotGesture?.image === image) this._finishSnapshotGesture();
+    }, { passive: true });
+  }
+
+  _clearSnapshotGesture() {
+    this._snapshotGesture = null;
+    this._snapshotRefreshPending = false;
+    if (this._snapshotRefreshFrame) cancelAnimationFrame(this._snapshotRefreshFrame);
+    this._snapshotRefreshFrame = null;
+  }
+
+  _finishSnapshotGesture(step = 0) {
+    const gesture = this._snapshotGesture;
+    if (!gesture) return;
+    this._snapshotGesture = null;
+    const list = this._list();
+    const index = list.findIndex((ev) => ev.id === gesture.eventId);
+    if (step && index >= 0 && list.length > 1) {
+      this._goTo(index + step);
+      return;
+    }
+    // Let a native tap reach the image before applying a deferred refresh.
+    if (this._snapshotRefreshPending && !this._snapshotRefreshFrame) {
+      this._snapshotRefreshFrame = requestAnimationFrame(() => {
+        this._snapshotRefreshFrame = null;
+        if (this.isConnected && !this._snapshotGesture) this._render();
+      });
+    }
+    this._restartSnapshotShow();
+  }
+
   // One switch per surface. HA owns the dialog header and the native playback controls.
   _mediaSwitch(frame, button) {
     if (frame.id === "stage") {
@@ -843,8 +928,14 @@ class FrigateDeliveryCard extends HTMLElement {
     const card = frame.id === "stage";
     const image = frame.querySelector("img");
     this._addSnapshotNavigation(frame, count);
+    if (count > 1) this._addSnapshotSwipe(image, ev);
     if (card) {
-      const open = () => this._openViewer(ev);
+      const open = async () => {
+        const pending = this._snapshotRefreshPending;
+        this._clearSnapshotGesture();
+        if (!pending || this._list().some((item) => item.id === ev.id)) await this._openViewer(ev);
+        if (pending && this.isConnected) this._render();
+      };
       image.onclick = open;
       const enlarge = this._mediaButton("enlarge", "fullscreen", "fs", open);
       enlarge.id = "fs";
@@ -1001,13 +1092,15 @@ class FrigateDeliveryCard extends HTMLElement {
         aspect-ratio:16/9;background:var(--secondary-background-color);cursor:pointer}
       .stage:last-child{margin-bottom:0}
       .stage img{width:100%;height:100%;object-fit:cover;display:block}
+      :is(.stage,.lb) img[data-swipe]{touch-action:pan-y pinch-zoom}
       .cap{position:absolute;z-index:1;inset-inline:0;bottom:0;min-width:0;padding:clamp(16px,4cqi,20px) clamp(10px,3cqi,14px) clamp(7px,2cqi,10px);color:#fff;font-size:var(--ha-font-size-m,14px);font-weight:var(--ha-font-weight-medium,500);
         background:linear-gradient(transparent,rgba(0,0,0,.72));display:flex;gap:8px;justify-content:space-between;align-items:baseline;pointer-events:none}
       .cap>span:last-child{min-width:0;max-width:58%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:end}
       .stage,.lb{container-type:size;--edge:var(--ha-space-2,8px)}
       :is(.stage,.lb) ha-icon-button{position:absolute;z-index:2;top:var(--edge);
+        --ha-icon-button-size:40px;--mdc-icon-size:22px;
         --ha-icon-button-background:rgba(0,0,0,.5);--ha-icon-button-border-radius:50%;color:white}
-      .stage :is(.fs,.play){--step:calc(var(--ha-icon-button-size,48px) + var(--ha-space-1,4px));inset-inline-end:var(--edge)}
+      .stage :is(.fs,.play){--step:calc(var(--ha-icon-button-size,40px) + var(--ha-space-1,4px));inset-inline-end:var(--edge)}
       .stage .fs:has(+ .play){margin-inline-end:var(--step)}
       /* Leave the native iOS fullscreen and volume controls in the corners unobstructed. */
       .stage .back{inset-inline:0;margin-inline:auto;width:max-content}
@@ -1018,7 +1111,7 @@ class FrigateDeliveryCard extends HTMLElement {
       @media (hover:hover) and (pointer:fine){
         :is(.stage,.lb):not(:hover,:focus-within) ha-icon-button{opacity:0}
       }
-      @container (height < 168px){
+      @container (height < 144px){
         /* Leave a button's width for Next when it shares the top row. */
         .stage:has(.next) :is(.fs,.play){inset-inline-end:calc(var(--edge) + var(--step))}
         .stage .back{--ha-icon-button-size:var(--ha-space-8,32px);--ha-icon-button-padding-inline:0;top:var(--ha-space-1,4px)}
@@ -1206,6 +1299,11 @@ class FrigateDeliveryCard extends HTMLElement {
   _render(showSnapshot = false, keepStripPosition = false) {
     const b = this.shadowRoot && this.shadowRoot.getElementById("body");
     if (!b) return;
+    if (this._snapshotGesture && !showSnapshot) {
+      this._snapshotRefreshPending = true;
+      return;
+    }
+    this._clearSnapshotGesture();
     const list = this._list();
     if (this._idx >= list.length) this._idx = 0;
     if (this._viewer) {
@@ -1316,9 +1414,12 @@ class FrigateDeliveryCard extends HTMLElement {
 
   _closeViewer() {
     if (!this._viewer) return;
+    const pending = this._snapshotGesture && this._viewer.contains(this._snapshotGesture.image) && this._snapshotRefreshPending;
+    if (this._snapshotGesture && this._viewer.contains(this._snapshotGesture.image)) this._clearSnapshotGesture();
     this._viewer.remove();
     this._viewer = null;
     if (this.isConnected) this._startShow();
+    if (pending && this.isConnected) this._render();
   }
 
   async _openViewer(ev) {
@@ -1368,6 +1469,7 @@ class FrigateDeliveryCard extends HTMLElement {
 
   _playClip(frame, ev, poster) {
     const inline = frame.id === "stage";
+    this._clearSnapshotGesture();
     this._stopShow();
     frame.dataset.clip = ev.id;
     frame.replaceChildren();

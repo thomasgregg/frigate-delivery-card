@@ -737,6 +737,238 @@ describe("Shared event navigation", () => {
     expect(root.querySelector(".stage + .thumbs")).not.toBeNull();
   });
 
+  it("uses the native camera player's media button dimensions and keeps compact cards compact", async () => {
+    const { root, click } = await mount();
+    click("#fs");
+    const rules = Array.from(root.querySelector("style")!.sheet!.cssRules)
+      .filter((rule): rule is CSSStyleRule => "selectorText" in rule);
+    const nativeSize = rules.find(rule => rule.style.getPropertyValue("--ha-icon-button-size") === "40px")!;
+    expect(nativeSize.style.getPropertyValue("--mdc-icon-size")).toBe("22px");
+    for (const selector of [".stage .prev", ".stage #play", ".stage #fs", ".lb .next"])
+      expect(root.querySelector(selector)?.matches(nativeSize.selectorText)).toBe(true);
+    expect(root.querySelector('ha-adaptive-dialog > .play')?.matches(nativeSize.selectorText)).toBe(false);
+    const styles = root.querySelector("style")!.textContent!;
+    expect(styles).toContain("@container (width < 220px)");
+    expect(styles).toContain("--ha-icon-button-size:var(--ha-space-8,32px)");
+    expect(styles).toContain("@container (height < 144px)");
+    expect(styles).toContain("--step:calc(var(--ha-icon-button-size,40px)");
+    expect(root.querySelector(".chip")?.getAttribute("size")).toBe("s");
+  });
+
+  // Use real DOM event propagation with synthetic touch coordinates. Browser
+  // scrolling, click synthesis and the HA sheet remain owned by their hosts.
+  const finger = (x: number, y: number, id = 1) => ({ clientX: x, clientY: y, identifier: id });
+  function touch(image: Element, type: string, touches: ReturnType<typeof finger>[], changedTouches = touches) {
+    const event = new Event(type, { bubbles: true, composed: true, cancelable: true });
+    Object.defineProperties(event, {
+      touches: { value: touches },
+      changedTouches: { value: changedTouches },
+    });
+    image.dispatchEvent(event);
+    return event;
+  }
+  function swipe(image: Element, dx: number, dy = 0) {
+    touch(image, "touchstart", [finger(100, 100)]);
+    touch(image, "touchmove", [finger(100 + dx, 100 + dy)]);
+    return touch(image, "touchend", [], [finger(100 + dx, 100 + dy)]);
+  }
+
+  it.each(["reel", "timeline"])("swipes between the large %s snapshots and preserves the existing arrows and order", async (view) => {
+    const { root, snapshot, click } = await mount({ view, sort: "oldest" });
+    const image = () => root.querySelector(".stage > img")!;
+    expect(image().hasAttribute("data-swipe")).toBe(true);
+    expect(snapshot(".stage")).toContain("/first/");
+    expect(swipe(image(), -65).defaultPrevented).toBe(true);
+    expect(snapshot(".stage")).toContain("/middle/");
+    expect(root.querySelector("[data-event-id='middle']")?.getAttribute("aria-pressed")).toBe("true");
+    expect(root.querySelector("ha-adaptive-dialog")).toBeNull();
+    swipe(image(), 65);
+    expect(snapshot(".stage")).toContain("/first/");
+    swipe(image(), 65);
+    expect(snapshot(".stage")).toContain("/latest/");
+    click(".stage .next");
+    expect(snapshot(".stage")).toContain("/first/");
+    expect(root.querySelectorAll(".stage .nav")).toHaveLength(2);
+  });
+
+  it("honors the current filter and the visual direction in RTL", async () => {
+    const { root, click, snapshot } = await mount();
+    click('.chip[data-co="dhl"]');
+    let image = root.querySelector<HTMLElement>(".stage > img")!;
+    swipe(image, -60);
+    expect(snapshot(".stage")).toContain("/first/");
+    image = root.querySelector<HTMLElement>(".stage > img")!;
+    image.style.direction = "rtl";
+    swipe(image, 60);
+    expect(snapshot(".stage")).toContain("/latest/");
+    expect(root.querySelector(".thumbs")?.children).toHaveLength(2);
+  });
+
+  it.each(["dialog", "bottom-sheet"])("swipes enlarged snapshots without taking over native vertical dismissal in %s", async (mode) => {
+    vi.useFakeTimers();
+    const { root, click, snapshot } = await mount({ slideshow: 2 });
+    vi.spyOn(AdaptiveDialog.prototype, "mode", "get").mockReturnValue(mode);
+    click("#fs");
+    const dialog = root.querySelector("ha-adaptive-dialog")!;
+    const image = () => root.querySelector(".lb > img")!;
+    const moves = vi.fn();
+    const starts = vi.fn();
+    const ends = vi.fn();
+    document.addEventListener("touchmove", moves);
+    document.addEventListener("touchstart", starts);
+    document.addEventListener("touchend", ends);
+    try {
+      touch(image(), "touchstart", [finger(100, 100)]);
+      touch(image(), "touchmove", [finger(103, 103)]); // undecided slop
+      expect(touch(image(), "touchmove", [finger(32, 113)]).defaultPrevented).toBe(false);
+      expect(touch(image(), "touchend", [], [finger(30, 114)]).defaultPrevented).toBe(true);
+      expect(moves).not.toHaveBeenCalled(); // HA must not drag the sheet on a horizontal swipe
+      expect(starts).toHaveBeenCalledTimes(1);
+      expect(ends).toHaveBeenCalledTimes(1); // HA can still clean up its gesture
+      expect(root.querySelector("ha-adaptive-dialog")).toBe(dialog);
+      expect(snapshot(".lb")).toContain("/middle/");
+      expect(snapshot(".stage")).toContain("/middle/");
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(snapshot(".lb")).toContain("/middle/");
+
+      expect(swipe(image(), 5, 65).defaultPrevented).toBe(false);
+      expect(moves).toHaveBeenCalledTimes(1);
+      expect(ends).toHaveBeenCalledTimes(2);
+      expect(snapshot(".lb")).toContain("/middle/");
+      dismiss(root);
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(snapshot(".stage")).toContain("/first/");
+    } finally {
+      document.removeEventListener("touchmove", moves);
+      document.removeEventListener("touchstart", starts);
+      document.removeEventListener("touchend", ends);
+    }
+  });
+
+  it("does not navigate on a tap, pinch, ambiguous diagonal, short drag or cancelled swipe", async () => {
+    const { root, snapshot } = await mount();
+    const image = root.querySelector<HTMLElement>(".stage > img")!;
+    expect(swipe(image, -20).defaultPrevented).toBe(true);
+    expect(swipe(image, -60, 58).defaultPrevented).toBe(false);
+    touch(image, "touchstart", [finger(100, 100)]);
+    expect(touch(image, "touchmove", [finger(80, 100)]).defaultPrevented).toBe(false);
+    touch(image, "touchstart", [finger(100, 100), finger(120, 120, 2)]);
+    expect(touch(image, "touchmove", [finger(30, 100), finger(180, 120, 2)]).defaultPrevented).toBe(false);
+    expect(touch(image, "touchend", [], [finger(30, 100), finger(180, 120, 2)]).defaultPrevented).toBe(false);
+    touch(image, "touchstart", [finger(100, 100)]);
+    touch(image, "touchmove", [finger(20, 100)]);
+    touch(image, "touchcancel", [], [finger(20, 100)]);
+    expect(snapshot(".stage")).toContain("/latest/");
+    expect(root.querySelector("ha-adaptive-dialog")).toBeNull();
+    expect(swipe(image, 0).defaultPrevented).toBe(false);
+    image.click(); // the undisturbed native tap
+    expect(snapshot(".lb")).toContain("/latest/");
+  });
+
+  it("pauses the slideshow during a snapshot swipe and restarts it from the selected event", async () => {
+    vi.useFakeTimers();
+    const { root, snapshot } = await mount({ slideshow: 2, refresh: 2 });
+    const { row, scroll } = browsingStrip(root);
+    await vi.advanceTimersByTimeAsync(32);
+    scroll(80); // manual browsing detaches timeline following
+    await vi.advanceTimersByTimeAsync(180);
+    const image = root.querySelector(".stage > img")!;
+    touch(image, "touchstart", [finger(100, 100)]);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(root.querySelector(".stage > img")).toBe(image);
+    expect(snapshot(".stage")).toContain("/latest/");
+    touch(image, "touchmove", [finger(30, 100)]);
+    touch(image, "touchend", [], [finger(30, 100)]);
+    expect(snapshot(".stage")).toContain("/middle/");
+    expect(row.scrollLeft).toBe(80);
+    await vi.advanceTimersByTimeAsync(1999);
+    expect(snapshot(".stage")).toContain("/middle/");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(snapshot(".stage")).toContain("/first/");
+    expect(row.scrollLeft).toBe(160);
+  });
+
+  it("keeps the snapshot in place during a refresh and navigates relative to its event ID", async () => {
+    vi.useFakeTimers();
+    const { root, hass, snapshot } = await mount({ slideshow: 2, refresh: 2 });
+    const image = root.querySelector(".stage > img")!;
+    touch(image, "touchstart", [finger(100, 100)]);
+    hass.callWS.mockResolvedValue([{ ...events[0], id: "new", start_time: 400 }, ...events]);
+    await vi.advanceTimersByTimeAsync(2100);
+    expect(root.querySelector(".stage > img")).toBe(image);
+    expect(snapshot(".stage")).toContain("/latest/");
+    touch(image, "touchmove", [finger(30, 100)]);
+    touch(image, "touchend", [], [finger(30, 100)]);
+    expect(snapshot(".stage")).toContain("/middle/");
+    expect(root.querySelector("[data-event-id='middle']")?.getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("does not navigate from an event that expired while swiping", async () => {
+    vi.useFakeTimers();
+    const { root, hass, snapshot } = await mount({ slideshow: 2, refresh: 2 });
+    const image = root.querySelector(".stage > img")!;
+    touch(image, "touchstart", [finger(100, 100)]);
+    hass.callWS.mockResolvedValue(events.slice(1));
+    await vi.advanceTimersByTimeAsync(2100);
+    touch(image, "touchmove", [finger(30, 100)]);
+    touch(image, "touchend", [], [finger(30, 100)]);
+    await vi.advanceTimersByTimeAsync(32);
+    expect(snapshot(".stage")).toContain("/middle/");
+    expect(root.querySelector("[data-event-id='latest']")).toBeNull();
+  });
+
+  it("keeps a native tap working when a refresh completes during the touch", async () => {
+    vi.useFakeTimers();
+    const { root, hass, snapshot } = await mount({ slideshow: 2, refresh: 2 });
+    const image = root.querySelector<HTMLElement>(".stage > img")!;
+    touch(image, "touchstart", [finger(100, 100)]);
+    hass.callWS.mockResolvedValue([{ ...events[0], id: "new", start_time: 400 }, ...events]);
+    await vi.advanceTimersByTimeAsync(2100);
+    expect(touch(image, "touchend", [], [finger(100, 100)]).defaultPrevented).toBe(false);
+    image.click();
+    await vi.advanceTimersByTimeAsync(32);
+    expect(snapshot(".lb")).toContain("/latest/");
+    expect(root.querySelector("[data-event-id='new']")).not.toBeNull();
+  });
+
+  it("does not attach swipe handlers to a single-event snapshot", async () => {
+    const { root, click, snapshot } = await mount({ slideshow: 0 }, [events[0]]);
+    const image = root.querySelector(".stage > img")!;
+    expect(image.hasAttribute("data-swipe")).toBe(false);
+    expect(swipe(image, -65).defaultPrevented).toBe(false);
+    expect(snapshot(".stage")).toContain("/latest/");
+    click("#fs");
+    expect(root.querySelector(".lb > img")?.hasAttribute("data-swipe")).toBe(false);
+  });
+
+  it.each(["card", "viewer"])("leaves native video gestures alone in the %s", async (surface) => {
+    const { root, click } = await mount({ slideshow: 2 });
+    if (surface === "viewer") click("#fs");
+    const scope = surface === "viewer" ? "ha-adaptive-dialog" : ".stage";
+    click(scope + " .play");
+    const player = root.querySelector(scope + " ha-hls-player")!;
+    expect(swipe(player, -65).defaultPrevented).toBe(false);
+    expect(root.querySelector(scope + " ha-hls-player")).toBe(player);
+    expect(root.querySelector(scope + " [data-swipe]")).toBeNull();
+  });
+
+  it("resumes a cancelled snapshot gesture but does not restart a disconnected card", async () => {
+    vi.useFakeTimers();
+    const { root, snapshot } = await mount({ slideshow: 2, refresh: 2 });
+    let image = root.querySelector(".stage > img")!;
+    touch(image, "touchstart", [finger(100, 100)]);
+    await vi.advanceTimersByTimeAsync(2100);
+    touch(image, "touchcancel", [], [finger(100, 100)]);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(snapshot(".stage")).toContain("/middle/");
+    image = root.querySelector(".stage > img")!;
+    touch(image, "touchstart", [finger(100, 100)]);
+    card.remove();
+    touch(image, "touchcancel", [], [finger(100, 100)]);
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(snapshot(".stage")).toContain("/middle/");
+  });
+
   it.each([true, false])("groups snapshot actions at the trailing edge with clips=%s", async clips => {
     const { root, click } = await mount({ clips });
     const expand = root.querySelector<HTMLElement>(".stage #fs")!;
