@@ -6,9 +6,9 @@
 
 A Home Assistant dashboard card for Frigate. Browse deliveries by courier or time, view snapshots and watch recordings.
 
-![Frigate Delivery Card showing a DHL van, courier filters and thumbnails of recent visits](docs/hero.jpg)
-
 [Installation](#installation) · [Visual editor](#visual-editor) · [Examples](#examples) · [Configuration](#configuration) · [Troubleshooting](#troubleshooting)
+
+![Frigate Delivery Card showing a DHL van, courier filters and thumbnails of recent visits](docs/hero.jpg)
 
 ## Features
 
