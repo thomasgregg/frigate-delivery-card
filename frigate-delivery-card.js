@@ -142,7 +142,7 @@ function localize(key, language, replacements = {}) {
     template
   );
 }
-const FDC_VERSION = "1.30.1-beta.2";
+const FDC_VERSION = "1.30.1-beta.3";
 const FDC_COLORS = {
   dhl: { bg: "#FFCC00", fg: "#D40511" },
   dpd: { bg: "#DC0032", fg: "#FFFFFF" },
@@ -1124,7 +1124,7 @@ class FrigateDeliveryCard extends HTMLElement {
       .stage:last-child{margin-bottom:0}
       .stage img{width:100%;height:100%;object-fit:cover;display:block}
       :is(.stage,.lb) img[data-swipe]{touch-action:pan-y pinch-zoom}
-      .cap{position:absolute;z-index:1;inset-inline:0;bottom:0;min-width:0;padding:clamp(16px,4cqi,20px) clamp(10px,3cqi,14px) clamp(7px,2cqi,10px);color:#fff;font-size:var(--ha-font-size-m,14px);font-weight:var(--ha-font-weight-medium,500);
+      .cap{position:absolute;z-index:1;inset-inline:0;bottom:0;min-width:0;padding-block:clamp(16px,4cqi,20px) clamp(7px,2cqi,10px);padding-inline:var(--edge);color:#fff;font-size:var(--ha-font-size-m,14px);font-weight:var(--ha-font-weight-medium,500);
         background:linear-gradient(transparent,rgba(0,0,0,.72));display:flex;gap:8px;justify-content:space-between;align-items:baseline;pointer-events:none}
       .cap>span:last-child{min-width:0;max-width:58%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:end}
       .stage,.lb{container-type:size;--edge:var(--ha-space-2,8px)}
@@ -1149,7 +1149,8 @@ class FrigateDeliveryCard extends HTMLElement {
       }
       /* At half-card widths the four native buttons share a single row. */
       @container (width < 220px){
-        .stage ha-icon-button{--edge:var(--ha-space-1,4px);--ha-icon-button-size:var(--ha-space-8,32px);--ha-icon-button-padding-inline:0}
+        .stage :is(.cap,ha-icon-button){--edge:var(--ha-space-1,4px)}
+        .stage ha-icon-button{--ha-icon-button-size:var(--ha-space-8,32px);--ha-icon-button-padding-inline:0}
       }
       .thumbs{gap:clamp(5px,1.6cqi,8px);scrollbar-width:thin;scrollbar-color:var(--scrollbar-thumb-color) transparent}
       .thumbs button{background:none;border:none;padding:0;cursor:pointer;flex:none}

@@ -755,6 +755,37 @@ describe("Shared event navigation", () => {
     expect(root.querySelector(".chip")?.getAttribute("size")).toBe("s");
   });
 
+  it.each(["reel", "timeline"])("aligns the snapshot caption and outer controls in %s with HA spacing at both widths", async view => {
+    const { root } = await mount({ view });
+    const css = Array.from(root.querySelector("style")!.sheet!.cssRules);
+    const rules = css.filter((rule): rule is CSSStyleRule => "selectorText" in rule);
+    const value = (rule: CSSStyleRule, property: string) => rule.style.getPropertyValue(property).replace(/\s/g, "");
+    const stage = root.querySelector(".stage")!;
+    const caption = stage.querySelector(".cap")!;
+    const badge = caption.querySelector(".badge")!;
+    const timestamp = caption.querySelector("span:last-child")!;
+    const edge = rules.find(rule => value(rule, "--edge") === "var(--ha-space-2,8px)")!;
+    expect(stage.matches(edge.selectorText)).toBe(true);
+    const padding = rules.find(rule => caption.matches(rule.selectorText) && value(rule, "padding-inline") === "var(--edge)")!;
+    expect(value(padding, "inset-inline")).toBe("0");
+    expect(value(padding, "justify-content")).toBe("space-between");
+    expect(caption.firstElementChild).toBe(badge);
+    expect(caption.lastElementChild).toBe(timestamp);
+    const prev = stage.querySelector(".prev")!;
+    const next = stage.querySelector(".next")!;
+    const expand = stage.querySelector("#fs")!;
+    const play = stage.querySelector("#play")!;
+    expect(rules.some(rule => prev.matches(rule.selectorText) && value(rule, "inset-inline-start") === "var(--edge)")).toBe(true);
+    for (const control of [next, expand, play])
+      expect(rules.some(rule => control.matches(rule.selectorText) && value(rule, "inset-inline-end") === "var(--edge)")).toBe(true);
+    const compact = css.find(rule => rule.cssText.startsWith("@container (width < 220px)")) as CSSGroupingRule;
+    const compactRules = Array.from(compact.cssRules).filter((rule): rule is CSSStyleRule => "selectorText" in rule);
+    const compactEdge = compactRules.find(rule => value(rule, "--edge") === "var(--ha-space-1,4px)")!;
+    for (const element of [caption, prev, next, expand, play])
+      expect(element.matches(compactEdge.selectorText)).toBe(true);
+    expect(root.querySelector(".chips,.tl")!.matches(compactEdge.selectorText)).toBe(false);
+  });
+
   // Use real DOM event propagation with synthetic touch coordinates. Browser
   // scrolling, click synthesis and the HA sheet remain owned by their hosts.
   const finger = (x: number, y: number, id = 1) => ({ clientX: x, clientY: y, identifier: id });
