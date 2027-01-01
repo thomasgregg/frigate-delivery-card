@@ -8,14 +8,14 @@ A Home Assistant dashboard card for Frigate. Browse deliveries by courier or tim
 
 [Installation](#installation) · [Visual editor](#visual-editor) · [Examples](#examples) · [Configuration](#configuration) · [Troubleshooting](#troubleshooting)
 
-![Frigate Delivery Card showing a DHL van, courier filters and thumbnails of recent visits](docs/hero.jpg)
+![Frigate Delivery Card illustration showing an Amazon van, courier filters and thumbnails of recent deliveries](docs/hero.jpg)
 
 ## Features
 
-![The same DHL visit in Reel with courier filters and thumbnails on the left, and in Timeline with color-coded timestamps on the right](docs/reel-and-timeline.png)
+**Reel** (left) lets you browse by courier and thumbnail. **Timeline** (right) lets you jump to a visit by time.
 
-- **Reel** combines a snapshot slideshow, thumbnails and event counts by courier.
-- **Timeline** shows each visit as a color-coded timestamp.
+![Illustration of the same UPS delivery at 1:51 PM selected by thumbnail in Reel and by time in Timeline](docs/reel-and-timeline.png)
+
 - **Swipe navigation** moves between snapshots on touch devices, in both the card and the enlarged viewer.
 - **Filters** support Frigate+ courier logos, custom sub-labels, objects and zones. Optional categories include people and cars without a recognized logo.
 - **History** covers today or a rolling time window. Event times follow your Home Assistant profile.
@@ -28,7 +28,7 @@ The slideshow pauses while you scroll through the thumbnails or timeline. When y
 
 Select **Play** to watch a recording on your dashboard. If you’ve already opened the snapshot, use the video camera icon in the top right.
 
-![The same Frigate snapshot in a desktop dialog and a phone sheet, with the video button in each header](docs/viewer.webp)
+![The same DHL delivery in a desktop dialog and a phone sheet, with Frigate detection boxes and a video button in each header](docs/viewer.webp)
 
 ## Installation
 
